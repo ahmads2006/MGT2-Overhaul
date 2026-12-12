@@ -255,6 +255,7 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                 if (!_campaignId.HasValue)
                     return null;
 
+                _aiStudioAssignments?.RefreshProjectLifecycleState();
                 return CreatePayload(
                     _campaignId.Value,
                     _modelManager != null

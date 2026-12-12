@@ -8,7 +8,7 @@
 
 - Production startup calls `AIStudioRuntimeComposition.Create`, which creates a vanilla project resolver, eligibility validator, workflow-support catalog, and `AIStudioAssignmentManager`. The manager is attached to `CampaignIdentityManager`.
 - The manager can bind a player-owned in-development vanilla game and pin an exact released AI Model version to a supported workflow. Validation checks model ownership, specialization/workflow match, exact version identity, and a passing recorded evaluation.
-- Assignments are persisted as a nested AI Studio payload under the existing `AIModels` SaveKey. AIModels persistence is at schema v8; the nested AI Studio payload is at schema v1.
+- Assignments are persisted as a nested AI Studio payload under the existing `AIModels` SaveKey. AIModels persistence remains schema v8; the nested AI Studio payload is now schema v2, with backward-compatible v1 restoration.
 - Released `AIModelVersion` objects now carry immutable technology snapshots. Versions loaded from pre-v8 model data are marked `LegacyUnavailable`; they are not backfilled from current technology state.
 - The production model manager is constructed without an `AIModelTechnologyCatalog` provider. The inspected production composition does not register technology definitions or progression policies. The existing technology contracts therefore do not establish a player-facing technology acquisition path.
 - No production capability registry/dispatcher, input contract, analyzer/generator, execution record, artifact store, AI Studio UI, or call site consuming assignments was found.
@@ -16,7 +16,7 @@
 
 ### Overall recommendation
 
-Do not register or enable any of the six candidate technologies yet. First fix the confirmed project-lifecycle restore hazard described in Section 7, then approve one bounded capability and its real input source. If product accepts a report-only capability, a narrow deterministic analyzer is the least risky vertical-slice direction; it must not be presented as generative AI or general-purpose intelligence. A separate UI phase remains necessary before a backend service becomes a player-usable gameplay feature.
+Do not register or enable any of the six candidate technologies yet. The lifecycle restore hazard is now addressed; next approve one bounded capability and its real input source. If product accepts a report-only capability, a narrow deterministic analyzer is the least risky vertical-slice direction; it must not be presented as generative AI or general-purpose intelligence. A separate UI phase remains necessary before a backend service becomes a player-usable gameplay feature.
 
 ### Evidence labels used below
 
@@ -33,6 +33,7 @@ Do not register or enable any of the six candidate technologies yet. First fix t
 | Vanilla project identity | Implemented and connected | Resolver identifies a project and verifies player ownership/status; no project contents are returned. |
 | Project binding | Implemented and connected to campaign persistence | Binding is scoped by campaign, owner company, and vanilla game ID; it can only be created for an in-development project. |
 | Exact model-version assignment | Implemented and connected to campaign persistence | Assignment pins `ModelId`, `VersionId`, specialization, workflow, and revision. |
+| Lifecycle-safe binding restoration | Implemented | Released/shelved bindings restore as inactive history; exact assignments remain readable through a historical-only query. |
 | Eligibility | Implemented | Checks project ownership/status, workflow support, model ownership, exact released version, and passing evaluation. |
 | Technology snapshot on released version | Implemented in model domain and v8 persistence | Snapshot states are immutable; pre-v8 versions restore as `LegacyUnavailable`. |
 | Technology progression in production | Not established | Technology catalogs, state/objective contracts, and policy interfaces exist, but production composition does not supply a technology catalog or register progression policies. |
@@ -62,7 +63,7 @@ flowchart TD
     AC --> AM[AIStudioAssignmentManager]
     AM --> CM
     CM --> MP[AIModelManager persistence v8]
-    MP --> ASP[Nested AI Studio payload v1]
+    MP --> ASP[Nested AI Studio payload v2]
     MM --> MP
     AM -. no execution consumer found .-> X[Capability runtime absent]
     AM -. no player UI caller found .-> Y[AI Studio UI absent]
@@ -75,9 +76,9 @@ flowchart TD
 | `AIStudioRuntimeComposition` | `Create(...)` wires the resolver, validator, workflow catalog, and assignment manager; attaches the manager to campaign identity. | Requires campaign identity, player-company context provider, AI model manager, and model catalog. Returns `Assignments` and `ProjectResolver`. | Called by `Plugin.Awake`; covered by `AIStudioRuntimeCompositionTests`. It does not compose an execution service or UI. |
 | `VanillaAIStudioProjectResolver` | Implements `IAIStudioProjectResolver.Resolve(int)` using the vanilla `Main` object, game registry, and `gameScript` entries. | Returns project ID, nullable owner ID, and lifecycle status. | Selected by production composition. No dedicated in-game verification was performed. |
 | `AIStudioEligibilityValidator` | `TryValidateProject` and `TryValidateModelVersion` enforce current identity/status and exact version eligibility. | Depends on player context, project resolver, AI model manager, and workflow catalog. | Used by assignment operations and restoration; local tests use test resolvers rather than live vanilla projects. |
-| `AIStudioAssignmentManager` | `BindProject`, `AssignModel`, `ReplaceAssignment`, `RemoveAssignment`, `GetAssignment`, `GetAssignmentsForProject`, and `GetProjectBinding`. Internal capture/stage/prepare/publish methods support persistence. | Holds project bindings, assignments, and an assignment sequence; validates through the eligibility validator. | Attached to campaign identity and exposed on `Plugin`; assignment and persistence tests cover its domain behavior. No production UI or execution caller found. |
+| `AIStudioAssignmentManager` | `BindProject`, `AssignModel`, `ReplaceAssignment`, `RemoveAssignment`, active assignment queries, `GetHistoricalAssignmentsForProject`, and `GetProjectBinding`. Internal capture/stage/prepare/publish methods support persistence. | Holds project bindings, assignments, and an assignment sequence; validates through the eligibility validator. | Attached to campaign identity and exposed on `Plugin`; assignment and persistence tests cover its domain behavior. No production UI or execution caller found. |
 | `AIStudioWorkflowSupportCatalog` | `CreateInitial` maps registered specializations to workflow categories. The initial mapping is Graphics→Graphics, Programming→Technical, Audio→Audio. | Uses the model catalog; support is a category mapping, not a capability implementation. | Created in production composition; covered indirectly by assignment tests. |
-| `AIStudioModelAssignment` / `AIStudioProjectBinding` | Immutable assignment and binding data contracts. Assignment stores campaign/company/game identity, exact model/version, specialization, workflow, and revision. Binding snapshots an in-development project. | Used by the assignment manager and nested persistence. | Implemented and persisted; no execution record or result reference is present. |
+| `AIStudioModelAssignment` / `AIStudioProjectBinding` | Immutable assignment and binding data contracts. Assignment stores campaign/company/game identity, exact model/version, specialization, workflow, and revision. Binding retains the original in-development snapshot and a separate active latch. | Used by the assignment manager and nested persistence. | Implemented and persisted; no execution record or result reference is present. |
 | `AIModelVersion` | Immutable released model-version identity, evaluation lineage, release date, predecessor, and `TechnologySnapshot`. | Created by AI model release logic and serialized by AIModels persistence. | Production model domain; version pinning and persistence are covered by AI Model tests. It has no execution/result link. |
 | `AIModelTechnologyDefinition` / technology contracts | Represent IDs, capability IDs, applicable specializations, dependencies, progression type/level limits, state, objectives, and policies. | Require a catalog and policy registry to validate and progress actual technology. | Contracts exist. No production definitions or policy registration were found in `Plugin` composition. |
 | `CampaignIdentityManager` | Owns campaign identity and the `AIModels` persistence boundary; stages AI Model and AI Studio data together and publishes both atomically under their locks. | Coordinates the AI Model manager and attached Studio assignment manager. | Registered as a persistent system in production; covered by local model/Studio persistence tests. |
@@ -97,7 +98,7 @@ flowchart TD
 
 **LIMIT:** These operations only create/read assignment records. They do not consume employee work, invoke a model, obtain project source/assets, produce a result, or change a vanilla project.
 
-**LIMIT:** There is no `UnbindProject` operation. `RemoveAssignment` removes a workflow assignment but does not remove its project binding. This is relevant to the lifecycle restoration issue in Section 7.
+**LIMIT:** There is no `UnbindProject` operation. `RemoveAssignment` removes a workflow assignment but does not remove its project binding; the retained binding and assignments remain available as history after a verified lifecycle transition.
 
 ### Coverage
 
@@ -170,7 +171,7 @@ flowchart LR
     SM[SaveManager] --> ENV[Atomic sidecar envelope]
     ENV --> CI[CampaignIdentityManager<br/>SaveKey AIModels]
     CI --> M[AI Model state<br/>schema v8]
-    CI --> ST[AI Studio sub-payload<br/>schema v1]
+    CI --> ST[AI Studio sub-payload<br/>schema v2]
     M --> VER[Released versions + snapshots]
     ST --> B[Project bindings]
     ST --> A[Exact-version assignments]
@@ -180,24 +181,24 @@ flowchart LR
 
 **FACT:** `SaveManager` collects registered systems into an envelope and writes that envelope atomically. During load it resets systems, then dispatches each SaveKey’s data to its system sequentially. There is no cross-system staged transaction covering separate SaveKeys.
 
-### Confirmed lifecycle restore hazard
+### Lifecycle-safe restoration behavior
 
-**FACT:** Bindings are only created with `ProjectStatusSnapshot == InDevelopment`. During `AIStudioAssignmentManager.TryStageRestore`, every saved binding is revalidated against the live vanilla project with `requireInDevelopment: true`. If that project is now `Released` or `Shelved`, restoration fails.
+**ROOT CAUSE (pre-fix):** Bindings are created with the historical `ProjectStatusSnapshot == InDevelopment`. The old `TryStageRestore` also required the current vanilla project to be in development. A later `Released` or `Shelved` status was therefore treated as corrupt binding data, even though the campaign/company/game identity and saved assignments were valid.
 
-**FACT:** A failed AI Studio restore causes the enclosing AI Model candidate to be rejected by `CampaignIdentityManager`; model data and Studio assignments are published together or not at all. The persistence tests explicitly expect a released/shelved binding to fail restoration atomically.
+**IMPLEMENTED:** `AIStudioProjectBinding` now carries a separate `IsActive` latch while retaining the original `ProjectStatusSnapshot`. The nested AI Studio payload is schema v2 and serializes that latch. Restoration still verifies the live project and owner identity, but allows a verified `Released` or `Shelved` status and restores the binding as inactive. Assignments are retained and their exact model/version references are still validated.
 
-**ASSESSMENT:** This fail-closed policy is internally consistent but unsafe for normal project lifecycle progression: a game that was bound while in development can later be released or shelved, and no production AI Studio lifecycle hook was found that removes or archives its binding. The persisted binding can therefore prevent the entire AIModels payload from restoring on a fresh load, including otherwise valid AI Model history/training state. Existing tests verify rejection and retry after status returns to `InDevelopment`; they do not verify a non-destructive load after a legitimate lifecycle transition.
+**ACTIVE-USE GUARD:** `AssignModel`, `ReplaceAssignment`, `GetAssignment`, `GetAssignmentsForProject`, and `RemoveAssignment` require an in-development project and an active binding. A released/shelved status observed by restore, a manager operation, or save-time lifecycle refresh latches the binding inactive. Returning the vanilla project to development does not reactivate it. `GetHistoricalAssignmentsForProject` remains available for reading the exact saved assignments; it is not an active-project lookup.
 
-**RECOMMENDATION — first implementation task:** Make historical Studio bindings lifecycle-safe before adding execution persistence. A released/shelved project should be retained as inactive/archive history or otherwise excluded from active workflow validation without causing unrelated AI Model state to be lost. Continue to reject actual campaign/company identity conflicts and malformed data. Add tests proving:
+**PERSISTENCE COMPATIBILITY:** Schema v1 bindings have no active latch. On v1 restore, the manager derives only the current verified lifecycle: `InDevelopment` remains active; `Released` or `Shelved` becomes inactive. The original bind-time status remains `InDevelopment`; no historical release/shelving date or status is fabricated. Serialization emits schema v2. The outer AIModels schema remains v8.
 
-1. A valid binding saved in development can restore after the vanilla project is released or shelved without rejecting model data.
-2. The historical assignment still points to the exact model/version and cannot be treated as an active in-development assignment.
-3. Campaign/company mismatch and malformed payloads remain fail-closed.
+**ATOMICITY:** Invalid campaign/company identities, missing or unverifiable projects, malformed binding/assignment data, duplicate identities, and invalid model/version references continue to fail restoration. `AIModelManager.TryStageLoad` still rejects the combined model/Studio candidate on those genuine integrity failures, and `CampaignIdentityManager` still publishes the two states atomically. A valid release/shelving transition no longer rejects the AIModels payload.
+
+**REMAINING LIMIT:** Lifecycle is latched when restore, an assignment-manager operation, or save-time refresh observes `Released`/`Shelved`. There is no separate vanilla lifecycle event subscription; a transition that occurs and reverses entirely between observations cannot be recorded by this binding manager.
 
 ### Recommended execution persistence
 
 - Keep exact model-version/snapshot facts in AIModels persistence, where released version history already lives.
-- For the first small report-only capability, place execution manifests and compact canonical results in the existing nested AI Studio state and version that nested schema (currently v1). The AIModels outer format is already v8; coordinate any shape changes with its deserializer rather than relying on unknown-field tolerance.
+- For the first small report-only capability, place execution manifests and compact canonical results in the existing nested AI Studio state and version that nested schema (currently v2). The AIModels outer format remains v8; coordinate any shape changes with its deserializer rather than relying on unknown-field tolerance.
 - Store binary/generated artifacts outside the model-version snapshot and reference them from mod-owned records by stable ID and content hash. Use atomic writes, size/format bounds, and a clear cleanup policy. Do not write to vanilla save data.
 - For a static analyzer, decide whether input content must be embedded for reproducibility or whether a durable mod-owned input reference plus hash is sufficient. A hash alone verifies identity but cannot reproduce a missing input.
 - Record execution ID, project/workflow identity, assignment revision, exact model/version, technology snapshot identity, capability/service/rule-set version, input hash/reference, terminal status, failure category, and canonical result metadata.
@@ -268,16 +269,16 @@ Candidate shape, contingent on product approval:
 
 ## 11. Ordered Implementation Roadmap
 
-Tasks are proposals only; none are implemented by this audit.
+AIS-BE-01 is implemented. Remaining tasks are proposals only.
 
 ### A. Required backend foundations
 
 | Task ID | Objective / systems likely affected | Dependencies | Expected behavior | Focused tests and completion criteria | Risks / restrictions |
 |---|---|---|---|---|---|
-| `AIS-BE-01` | Make project-binding restoration lifecycle-safe. Likely: `AIStudioAssignmentManager.cs`, `AIStudioProjectBinding.cs`, `CampaignIdentityManager.cs`, `AIModelManagerPersistence.cs`, `AIStudioPersistenceTests.cs`. | None. Recommended first task. | Released/shelved projects become inactive historical bindings or are safely excluded from active assignment use; unrelated model data still restores. Identity corruption remains fail-closed. | Add release/shelve restore tests; prove model versions/training state survive; prove inactive assignment cannot execute; preserve mismatch/malformed rejection. | Current test suite deliberately asserts atomic rejection for released/shelved projects. Update that policy deliberately, not by weakening all validation. |
-| `AIS-BE-02` | Approve one capability’s semantics, input ownership/source, supported subset, and whether a report alone is a gameplay result. | Product review; `AIS-BE-01` is not a semantic dependency but should be fixed first. | A bounded capability has an unambiguous, observable output and explicit non-goals. | Written acceptance criteria identify input source, output, failure states, and no unsupported vanilla mutation. | Do not label a deterministic analyzer generative AI; do not assume project source/assets exist. |
+| `AIS-BE-01` | Make project-binding restoration lifecycle-safe. Affected: `AIStudioAssignmentManager.cs`, `AIStudioProjectBinding.cs`, `CampaignIdentityManager.cs`, and focused assignment/persistence tests. | None. **Implemented in this change.** | Released/shelved projects restore as inactive historical bindings; unrelated model state and exact assignments survive; malformed or mismatched data remains fail-closed. | Added release/shelve restore, sticky inactivity, v1 migration, exact-version history, model-state preservation, and corruption cases. Test execution is subject to the environment limitation in Section 14. | No capability execution or separate lifecycle Harmony integration was added. |
+| `AIS-BE-02` | Approve one capability’s semantics, input ownership/source, supported subset, and whether a report alone is a gameplay result. | Product review. | A bounded capability has an unambiguous, observable output and explicit non-goals. | Written acceptance criteria identify input source, output, failure states, and no unsupported vanilla mutation. | Do not label a deterministic analyzer generative AI; do not assume project source/assets exist. |
 | `AIS-BE-03` | Define the minimal execution request/result/error contracts and exact-version/snapshot gate. Likely: new AI Studio domain contracts plus `AIStudioEligibilityValidator.cs` and `AIStudioAssignmentManager.cs`. | `AIS-BE-02`. | A request carries project/workflow, exact assignment revision/version, capability/level, input identity, and configuration version; unsupported/stale/unavailable state is rejected explicitly. | Unit tests for exact version (including pinned older version), legacy snapshot rejection, missing level, ownership mismatch, stale assignment, invalid input, and error categories. | Prefer one capability-specific service contract initially; avoid an unneeded generic framework. |
-| `AIS-BE-04` | Persist execution manifests and compact results in the nested AI Studio state with a versioned migration. Likely: `AIStudioAssignmentManager.cs` or extracted AI Studio persistence, `AIModelManagerPersistence.cs`, `CampaignIdentityManager.cs`, `AIStudioPersistenceTests.cs`. | `AIS-BE-01`, `AIS-BE-03`; finalize result/input retention policy. | Existing v1 bindings/assignments migrate without loss; execution records preserve provenance and restore atomically with model references. | v1-to-next-schema migration; deterministic serialization; corrupt-result rejection; retry/idempotency and rollback tests. | Preserve v8 model snapshot semantics; do not store large binary artifacts inline or write vanilla saves. |
+| `AIS-BE-04` | Persist execution manifests and compact results in the nested AI Studio state with a versioned migration. Likely: `AIStudioAssignmentManager.cs` or extracted AI Studio persistence, `AIModelManagerPersistence.cs`, `CampaignIdentityManager.cs`, `AIStudioPersistenceTests.cs`. | `AIS-BE-03`; finalize result/input retention policy. | Existing v2 bindings/assignments migrate without loss; execution records preserve provenance and restore atomically with model references. | v2-to-next-schema migration; deterministic serialization; corrupt-result rejection; retry/idempotency and rollback tests. | Preserve v8 model snapshot semantics; do not store large binary artifacts inline or write vanilla saves. |
 | `AIS-BE-05` | Establish production technology availability only if the selected capability is gated by acquired technology. Likely: technology catalog/definition/policy composition and the existing model technology/project processing path. | Capability semantics and progression approval; may depend on the intended H6-C2 joint weekly path if that is the approved way to acquire technology. | Player-released versions can carry valid acquired levels; no level/ownership-only strength increase. | Tests for production catalog/policy composition, progression evidence, snapshot capture, immutable old versions, and legacy-unavailable behavior. | H6-C2 is not a prerequisite for implementing a synchronous execution API, but a real acquisition path is needed before a technology-gated capability can be enabled in gameplay. Do not invent or approve H6-E employee allocation policy. |
 
 ### B. First complete capability vertical slice
@@ -321,7 +322,7 @@ Tasks are proposals only; none are implemented by this audit.
 
 ## 13. Risks and Technical Unknowns
 
-1. **Confirmed persistence/lifecycle risk:** A released or shelved bound project can fail live restore validation and reject the combined AIModels payload.
+1. **Lifecycle observation limit:** Restore, manager operations, and save-time refresh latch a verified Released/Shelved transition. No separate vanilla lifecycle event subscription exists; a transition that occurs and reverses entirely between observations cannot be recorded.
 2. **No player entry path:** Manager reachability from `Plugin` is not a UI or a gameplay action.
 3. **No verified content inputs:** The resolver exposes project identity/status only; code and media inputs are unknown.
 4. **No technology acquisition wiring:** Snapshot storage exists, but production composition does not register technology catalogs/policies.
@@ -342,19 +343,22 @@ Tasks are proposals only; none are implemented by this audit.
 - `AIStudioRuntimeCompositionTests`: resolver/manager composition and shared persistence ownership.
 - AI Model suites cover model release, version history, technology snapshots, and persistence; they do not test AI Studio capability execution.
 
-### Audit test attempt
+### Test execution
 
-Attempted the three focused selectors:
+The prior audit attempted these focused selectors:
 
 - `--ai-studio-only`
 - `--ai-studio-persistence-only`
 - `--ai-studio-runtime-only`
 
-The TestRunner did not reach test execution. Compilation failed because the configured `GameDir` references could not resolve `BepInEx`, `UnityEngine`, `0Harmony`, `Assembly-CSharp`, and `UnityEngine.CoreModule`. No dependencies were installed. This was not a Unity/Harmony integration test and no game was launched. Earlier project context records prior focused test passes, but those results were not independently reproduced in this audit.
+The TestRunner did not reach test execution. Compilation failed because the configured `GameDir` references could not resolve `BepInEx`, `UnityEngine`, `0Harmony`, `Assembly-CSharp`, and `UnityEngine.CoreModule`. For AIS-BE-01, the focused `--ai-studio-persistence-only` selector was attempted again after adding lifecycle tests and failed at the same compilation stage. No dependencies were installed. These were local TestRunner attempts, not Unity/Harmony integration tests, and no game was launched. Earlier project context records prior focused test passes, but those results were not independently reproduced here.
 
-### Additional focused tests required before backend completion
+### AIS-BE-01 tests added; execution blocked
 
-- Released/shelved binding recovery without loss of AI Model state.
+`AIStudioPersistenceTests` now covers Released and Shelved restoration, exact historical assignment references, model versions/training state preservation, schema-v1 migration, sticky inactivity after the project returns to development, and malformed/mismatched/duplicate records. `AIStudioAssignmentTests` covers transition observation and active-versus-historical assignment access. These new assertions have not executed because TestRunner compilation fails on the missing game-side references.
+
+### Remaining tests required before backend completion
+
 - Exact version and immutable snapshot validation, including `LegacyUnavailable`.
 - One deterministic analyzer’s success, valid-empty, invalid-input, unsupported-input, and failure cases.
 - Canonical repeated output for identical input/configuration.
@@ -366,7 +370,7 @@ The TestRunner did not reach test execution. Compilation failed because the conf
 
 The AI Studio backend is complete for a first capability only when all of the following are true:
 
-1. Project lifecycle changes cannot invalidate unrelated AI Model persistence.
+1. Observed project lifecycle changes cannot invalidate unrelated AI Model persistence; transitions missed entirely between observations remain unrecordable without a separate lifecycle event integration.
 2. One approved capability has a real, bounded input and a real observable output.
 3. A production service executes it; a definition or UI label is insufficient.
 4. Execution validates the active project, ownership, exact assigned released version, captured technology snapshot, and required level.
@@ -413,7 +417,7 @@ Paths below are repository-relative and link to the current source/documentation
 ### Searched for integration/call-site evidence
 
 - `Patches/` was searched for AI Studio, AI Model, and capability execution references. Relevant game lifecycle observers include [GameReleasePatch.cs](../Patches/Sales/GameReleasePatch.cs) and [GameSalesPatch.cs](../Patches/Sales/GameSalesPatch.cs); no AI Studio execution or UI call was found.
-- Production references to `BindProject`, `AssignModel`, `ReplaceAssignment`, `GetAssignment`, and `GetAssignmentsForProject` were searched across `Plugin.cs`, `Systems/`, `Patches/`, and UI paths; no caller outside the manager/tests was found.
+- Production references to `BindProject`, `AssignModel`, `ReplaceAssignment`, `GetAssignment`, `GetAssignmentsForProject`, and `GetHistoricalAssignmentsForProject` were searched across `Plugin.cs`, `Systems/`, `Patches/`, and UI paths; no caller outside the manager/tests was found.
 - Technology catalog construction, policy registration, capability IDs, and technology objective/progression call sites were searched in production composition and `Systems/AIModels/`; no production catalog/policy registration was found.
 - The project file’s referenced assemblies were inspected; no dedicated generation, image-analysis, static-analysis, or audio-analysis dependency was found.
 
@@ -421,6 +425,6 @@ Paths below are repository-relative and link to the current source/documentation
 
 - [H6-C2-A10-Capability-Feasibility-Audit.md](reports/H6-C2-A10-Capability-Feasibility-Audit.md) remains valid for the absence of capability execution and AI Studio UI. Its statement that released versions lacked technology snapshots is superseded by the current v8 implementation: snapshots now exist, with legacy versions explicitly unavailable. Its recommendation to register none of the six capabilities remains consistent with the current source.
 
-## Audit Scope Confirmation
+## Audit and implementation scope
 
-This deliverable is an investigation and documentation update only. No C# source, tests, persistence schema, migration, gameplay behavior, vanilla save data, or game state was modified. No game was launched and no Unity/Harmony integration test was run.
+The original backend audit was read-only. The subsequent AIS-BE-01 change updated the lifecycle-binding persistence contract and focused local tests only; it did not alter AI Model training, evaluation, release behavior, technology snapshots, capability execution, AI Studio UI, vanilla save data, or game state. No game was launched and no Unity/Harmony integration test was run.

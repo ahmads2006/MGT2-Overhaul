@@ -18,6 +18,9 @@ namespace MGT2_OverhaulMod.Tests
         {
             SerializationAndVersionPinning(context);
             LegacyMigrations(context);
+            LifecycleTransitionsRestoreAsInactive(context);
+            SaveLatchesObservedLifecycleTransition(context);
+            LegacyStudioSchemaMigration(context);
             InvalidRestoresAreAtomicAndRetryable(context);
         }
 
@@ -25,12 +28,22 @@ namespace MGT2_OverhaulMod.Tests
         {
             Fixture empty = CreateFixture();
             JObject emptyPayload = (JObject)empty.Identity.SaveData();
+            bool emptyPayloadStagesWithoutStudioManager = empty.Models.TryStageLoad(
+                emptyPayload["ModelData"],
+                CampaignId,
+                CompanyId,
+                out _,
+                out _,
+                null,
+                out AIStudioRestorationResult emptyStudioResult);
             context.Assert(
                 (int)emptyPayload["ModelData"]["StateVersion"] == 8 &&
-                (int)emptyPayload["ModelData"]["AIStudio"]["StateVersion"] == 1 &&
+                (int)emptyPayload["ModelData"]["AIStudio"]["StateVersion"] == 2 &&
                 ((JArray)emptyPayload["ModelData"]["AIStudio"]["ProjectBindings"]).Count == 0 &&
-                ((JArray)emptyPayload["ModelData"]["AIStudio"]["ModelAssignments"]).Count == 0,
-                "AI Studio persistence: serialize an empty studio state in inner schema v8");
+                ((JArray)emptyPayload["ModelData"]["AIStudio"]["ModelAssignments"]).Count == 0 &&
+                emptyPayloadStagesWithoutStudioManager &&
+                emptyStudioResult.Succeeded,
+                "AI Studio persistence: serialize and stage an empty Studio state in inner schema v2");
 
             Fixture source = CreateFixture();
             context.Assert(source.Assignments.BindProject(1).Succeeded &&
@@ -63,6 +76,8 @@ namespace MGT2_OverhaulMod.Tests
             context.Assert(
                 JToken.DeepEquals(payload, repeated) &&
                 ((JArray)studio["ProjectBindings"]).Count == 2 &&
+                ((JArray)studio["ProjectBindings"]).All(binding =>
+                    (bool)binding["IsActive"]) &&
                 ((JArray)studio["ModelAssignments"]).Count == 4 &&
                 (string)studio["ModelAssignments"][0]["VersionId"] ==
                     AIModelVersion.CreateVersionId("model-graphics", 1) &&
@@ -124,9 +139,10 @@ namespace MGT2_OverhaulMod.Tests
                     fixture.Identity.CampaignId == CampaignId &&
                     fixture.Identity.LastAIStudioRestorationResult?.Succeeded == true &&
                     (int)migrated["ModelData"]["StateVersion"] == 8 &&
+                    (int)migrated["ModelData"]["AIStudio"]["StateVersion"] == 2 &&
                     ((JArray)migrated["ModelData"]["AIStudio"]["ProjectBindings"]).Count == 0 &&
                     ((JArray)migrated["ModelData"]["AIStudio"]["ModelAssignments"]).Count == 0,
-                    $"AI Studio persistence: migrate inner v{version} to v7 with empty studio state");
+                    $"AI Studio persistence: migrate AIModels v{version} to v8 with empty Studio state");
             }
 
             Fixture legacyRoot = CreateFixture();
@@ -167,8 +183,200 @@ namespace MGT2_OverhaulMod.Tests
                 projects.Any(project => project.State == AIModelTrainingProjectState.Prepared) &&
                 contributions.Count == 4 &&
                 (int)migratedV5["ModelData"]["StateVersion"] == 8 &&
+                (int)migratedV5["ModelData"]["AIStudio"]["StateVersion"] == 2 &&
                 ((JArray)migratedV5["ModelData"]["AIStudio"]["ProjectBindings"]).Count == 0,
                 "AI Studio persistence: v5-to-v6 migration preserves model versions, training state, and contribution history");
+        }
+
+        private static void LifecycleTransitionsRestoreAsInactive(TestRunner.TestContext context)
+        {
+            foreach (AIStudioProjectStatus inactiveStatus in new[]
+            {
+                AIStudioProjectStatus.Released,
+                AIStudioProjectStatus.Shelved
+            })
+            {
+                Fixture source = CreateFixture();
+                source.Assignments.BindProject(1);
+                AIStudioOperationResult<AIStudioModelAssignment> originalAssignment =
+                    source.Assignments.AssignModel(
+                        1,
+                        AIStudioWorkCategory.Graphics,
+                        "model-graphics",
+                        AIModelVersion.CreateVersionId("model-graphics", 1));
+                JObject payload = (JObject)source.Identity.SaveData();
+
+                Fixture restored = CreateFixture();
+                restored.Resolver.Set(1, CompanyId, inactiveStatus);
+                restored.Identity.LoadData(payload);
+
+                AIStudioOperationResult<AIStudioProjectBinding> binding =
+                    restored.Assignments.GetProjectBinding(1);
+                AIStudioOperationResult<IReadOnlyList<AIStudioModelAssignment>> historical =
+                    restored.Assignments.GetHistoricalAssignmentsForProject(1);
+                AIStudioOperationResult<AIStudioModelAssignment> activeAssignment =
+                    restored.Assignments.GetAssignment(
+                        1,
+                        AIStudioWorkCategory.Graphics);
+                AIStudioOperationResult<IReadOnlyList<AIStudioModelAssignment>> activeAssignmentList =
+                    restored.Assignments.GetAssignmentsForProject(1);
+                bool modelStatePreserved =
+                    restored.Models.TryGetOwnedModel(
+                        "model-graphics",
+                        out AIModel graphics,
+                        out _) &&
+                    graphics.Versions.Count == 2 &&
+                    graphics.LifecycleState == AIModelLifecycleState.Training &&
+                    restored.Models.TryGetOwnedProjects(
+                        out IReadOnlyList<AIModelTrainingProject> projects,
+                        out _) &&
+                    projects.Any(project =>
+                        project.ProjectId == "improvement-model-graphics" &&
+                        project.State == AIModelTrainingProjectState.Prepared) &&
+                    restored.Models.GetTrainingContributions().Count == 4;
+
+                restored.Resolver.Set(1, CompanyId, AIStudioProjectStatus.InDevelopment);
+                AIStudioOperationResult<AIStudioModelAssignment> assignmentAfterReactivation =
+                    restored.Assignments.GetAssignment(
+                        1,
+                        AIStudioWorkCategory.Graphics);
+                AIStudioOperationResult<AIStudioModelAssignment> newAssignment =
+                    restored.Assignments.AssignModel(
+                        1,
+                        AIStudioWorkCategory.Audio,
+                        "model-audio",
+                        AIModelVersion.CreateVersionId("model-audio", 1));
+                AIStudioOperationResult<AIStudioModelAssignment> replacement =
+                    restored.Assignments.ReplaceAssignment(
+                        1,
+                        AIStudioWorkCategory.Graphics,
+                        "model-graphics-alt",
+                        AIModelVersion.CreateVersionId("model-graphics-alt", 1));
+                AIStudioOperationResult<AIStudioModelAssignment> removal =
+                    restored.Assignments.RemoveAssignment(
+                        1,
+                        AIStudioWorkCategory.Graphics);
+                AIStudioOperationResult<AIStudioProjectBinding> rebinding =
+                    restored.Assignments.BindProject(1);
+                AIStudioOperationResult<IReadOnlyList<AIStudioModelAssignment>> historyAfterReactivation =
+                    restored.Assignments.GetHistoricalAssignmentsForProject(1);
+                JObject persisted = (JObject)restored.Identity.SaveData();
+                JObject savedBinding =
+                    (JObject)persisted["ModelData"]["AIStudio"]["ProjectBindings"][0];
+
+                context.Assert(
+                    originalAssignment.Succeeded &&
+                    restored.Identity.LastAIStudioRestorationResult?.Succeeded == true &&
+                    binding.Succeeded &&
+                    !binding.Value.IsActive &&
+                    binding.Value.ProjectStatusSnapshot == AIStudioProjectStatus.InDevelopment &&
+                    historical.Succeeded &&
+                    historical.Value.Count == 1 &&
+                    historical.Value[0].AssignmentId == originalAssignment.Value.AssignmentId &&
+                    historical.Value[0].ModelId == "model-graphics" &&
+                    historical.Value[0].VersionId ==
+                        AIModelVersion.CreateVersionId("model-graphics", 1) &&
+                    activeAssignment.Status == AIStudioOperationStatus.ProjectNotEligible &&
+                    activeAssignmentList.Status == AIStudioOperationStatus.ProjectNotEligible &&
+                    modelStatePreserved &&
+                    assignmentAfterReactivation.Status == AIStudioOperationStatus.ProjectNotEligible &&
+                    newAssignment.Status == AIStudioOperationStatus.ProjectNotEligible &&
+                    replacement.Status == AIStudioOperationStatus.ProjectNotEligible &&
+                    removal.Status == AIStudioOperationStatus.ProjectNotEligible &&
+                    rebinding.Status == AIStudioOperationStatus.DuplicateBinding &&
+                    historyAfterReactivation.Succeeded &&
+                    historyAfterReactivation.Value.Count == 1 &&
+                    (int)persisted["ModelData"]["AIStudio"]["StateVersion"] == 2 &&
+                    (bool)savedBinding["IsActive"] == false &&
+                    (string)savedBinding["ProjectStatusSnapshot"] == "InDevelopment",
+                    $"AI Studio persistence: restore {inactiveStatus} bindings as inactive history without losing model state");
+            }
+        }
+
+        private static void LegacyStudioSchemaMigration(TestRunner.TestContext context)
+        {
+            Fixture source = CreateFixture();
+            source.Assignments.BindProject(1);
+            source.Assignments.AssignModel(
+                1,
+                AIStudioWorkCategory.Graphics,
+                "model-graphics",
+                AIModelVersion.CreateVersionId("model-graphics", 1));
+            JObject legacyPayload = (JObject)source.Identity.SaveData();
+            JObject legacyStudio = (JObject)legacyPayload["ModelData"]["AIStudio"];
+            legacyStudio["StateVersion"] = 1;
+            foreach (JToken bindingToken in (JArray)legacyStudio["ProjectBindings"])
+                ((JObject)bindingToken).Property("IsActive").Remove();
+
+            Fixture inDevelopment = CreateFixture();
+            inDevelopment.Identity.LoadData(legacyPayload);
+            AIStudioOperationResult<AIStudioProjectBinding> activeBinding =
+                inDevelopment.Assignments.GetProjectBinding(1);
+
+            Fixture released = CreateFixture();
+            released.Resolver.Set(1, CompanyId, AIStudioProjectStatus.Released);
+            released.Identity.LoadData(legacyPayload);
+            AIStudioOperationResult<AIStudioProjectBinding> releasedBinding =
+                released.Assignments.GetProjectBinding(1);
+            AIStudioOperationResult<IReadOnlyList<AIStudioModelAssignment>> historical =
+                released.Assignments.GetHistoricalAssignmentsForProject(1);
+            JObject migrated = (JObject)released.Identity.SaveData();
+
+            context.Assert(
+                activeBinding.Succeeded &&
+                activeBinding.Value.IsActive &&
+                inDevelopment.Identity.LastAIStudioRestorationResult?.Succeeded == true &&
+                released.Identity.LastAIStudioRestorationResult?.Succeeded == true &&
+                releasedBinding.Succeeded &&
+                !releasedBinding.Value.IsActive &&
+                releasedBinding.Value.ProjectStatusSnapshot ==
+                    AIStudioProjectStatus.InDevelopment &&
+                historical.Succeeded &&
+                historical.Value.Count == 1 &&
+                historical.Value[0].VersionId ==
+                    AIModelVersion.CreateVersionId("model-graphics", 1) &&
+                (int)migrated["ModelData"]["AIStudio"]["StateVersion"] == 2 &&
+                (bool)migrated["ModelData"]["AIStudio"]["ProjectBindings"][0]["IsActive"] == false,
+                "AI Studio persistence: migrate schema v1 bindings using verified live status without fabricating bind-time status");
+        }
+
+        private static void SaveLatchesObservedLifecycleTransition(TestRunner.TestContext context)
+        {
+            Fixture source = CreateFixture();
+            source.Assignments.BindProject(1);
+            source.Assignments.AssignModel(
+                1,
+                AIStudioWorkCategory.Graphics,
+                "model-graphics",
+                AIModelVersion.CreateVersionId("model-graphics", 1));
+            source.Resolver.Set(1, CompanyId, AIStudioProjectStatus.Released);
+            JObject payload = (JObject)source.Identity.SaveData();
+            JObject savedBinding =
+                (JObject)payload["ModelData"]["AIStudio"]["ProjectBindings"][0];
+
+            Fixture restored = CreateFixture();
+            restored.Resolver.Set(1, CompanyId, AIStudioProjectStatus.InDevelopment);
+            restored.Identity.LoadData(payload);
+            AIStudioOperationResult<AIStudioProjectBinding> binding =
+                restored.Assignments.GetProjectBinding(1);
+            AIStudioOperationResult<IReadOnlyList<AIStudioModelAssignment>> history =
+                restored.Assignments.GetHistoricalAssignmentsForProject(1);
+
+            context.Assert(
+                (bool)savedBinding["IsActive"] == false &&
+                (string)savedBinding["ProjectStatusSnapshot"] == "InDevelopment" &&
+                restored.Identity.LastAIStudioRestorationResult?.Succeeded == true &&
+                binding.Succeeded &&
+                !binding.Value.IsActive &&
+                restored.Assignments.GetAssignment(
+                    1,
+                    AIStudioWorkCategory.Graphics).Status ==
+                    AIStudioOperationStatus.ProjectNotEligible &&
+                history.Succeeded &&
+                history.Value.Count == 1 &&
+                history.Value[0].VersionId ==
+                    AIModelVersion.CreateVersionId("model-graphics", 1),
+                "AI Studio persistence: persist an observed inactive state and do not reactivate it when the project returns to development");
         }
 
         private static void InvalidRestoresAreAtomicAndRetryable(TestRunner.TestContext context)
@@ -198,14 +406,37 @@ namespace MGT2_OverhaulMod.Tests
                     "NPC-owned project",
                     (_, fixture) => fixture.Resolver.Set(1, CompanyId + 1, AIStudioProjectStatus.InDevelopment)),
                 new KeyValuePair<string, Action<JObject, Fixture>>(
-                    "shelved project",
-                    (_, fixture) => fixture.Resolver.Set(1, CompanyId, AIStudioProjectStatus.Shelved)),
+                    "malformed binding identity",
+                    (payload, _) => payload["ModelData"]["AIStudio"]["ProjectBindings"][0]["BindingId"] = "invalid-binding"),
                 new KeyValuePair<string, Action<JObject, Fixture>>(
-                    "released project",
-                    (_, fixture) => fixture.Resolver.Set(1, CompanyId, AIStudioProjectStatus.Released)),
+                    "duplicate binding identity",
+                    (payload, _) =>
+                    {
+                        JObject data = (JObject)payload["ModelData"]["AIStudio"];
+                        ((JArray)data["ProjectBindings"]).Add(
+                            data["ProjectBindings"][0].DeepClone());
+                    }),
+                new KeyValuePair<string, Action<JObject, Fixture>>(
+                    "invalid project identity",
+                    (payload, _) => payload["ModelData"]["AIStudio"]["ProjectBindings"][0]["VanillaGameId"] = -1),
+                new KeyValuePair<string, Action<JObject, Fixture>>(
+                    "missing binding lifecycle state",
+                    (payload, _) => ((JObject)payload["ModelData"]["AIStudio"]["ProjectBindings"][0])
+                        .Property("IsActive").Remove()),
                 new KeyValuePair<string, Action<JObject, Fixture>>(
                     "missing model",
                     (payload, _) => payload["ModelData"]["AIStudio"]["ModelAssignments"][0]["ModelId"] = "missing-model"),
+                new KeyValuePair<string, Action<JObject, Fixture>>(
+                    "malformed assignment revision",
+                    (payload, _) => payload["ModelData"]["AIStudio"]["ModelAssignments"][0]["Revision"] = 0),
+                new KeyValuePair<string, Action<JObject, Fixture>>(
+                    "duplicate assignment identity",
+                    (payload, _) =>
+                    {
+                        JObject data = (JObject)payload["ModelData"]["AIStudio"];
+                        ((JArray)data["ModelAssignments"]).Add(
+                            data["ModelAssignments"][0].DeepClone());
+                    }),
                 new KeyValuePair<string, Action<JObject, Fixture>>(
                     "missing pinned version",
                     (payload, _) => payload["ModelData"]["AIStudio"]["ModelAssignments"][0]["VersionId"] = "model-graphics.version-000099"),
@@ -258,13 +489,14 @@ namespace MGT2_OverhaulMod.Tests
             }
 
             Fixture retry = CreateFixture();
-            retry.Resolver.Set(1, CompanyId, AIStudioProjectStatus.Shelved);
-            retry.Identity.LoadData(validPayload);
+            JObject malformedPayload = (JObject)validPayload.DeepClone();
+            malformedPayload["ModelData"]["AIStudio"]["ProjectBindings"][0]["BindingId"] =
+                "invalid-binding";
+            retry.Identity.LoadData(malformedPayload);
             bool failedClosed =
                 retry.Identity.LastAIStudioRestorationResult?.Status ==
-                    AIStudioRestorationStatus.ProjectNotEligible &&
+                    AIStudioRestorationStatus.DuplicateIdentity &&
                 !retry.Assignments.GetAssignment(1, AIStudioWorkCategory.Graphics).Succeeded;
-            retry.Resolver.Set(1, CompanyId, AIStudioProjectStatus.InDevelopment);
             retry.Identity.LoadData(validPayload);
             context.Assert(
                 failedClosed &&

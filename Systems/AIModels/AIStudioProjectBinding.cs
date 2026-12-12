@@ -71,6 +71,7 @@ namespace MGT2_OverhaulMod.Systems.AIModels
         public int OwnerCompanyId => Key.OwnerCompanyId;
         public int VanillaGameId => Key.VanillaGameId;
         public AIStudioProjectStatus ProjectStatusSnapshot { get; }
+        public bool IsActive { get; }
         public string BindingId =>
             "ai-studio-project-" +
             CampaignId.ToString("N") + "-" +
@@ -79,7 +80,8 @@ namespace MGT2_OverhaulMod.Systems.AIModels
 
         internal AIStudioProjectBinding(
             AIStudioProjectKey key,
-            AIStudioProjectStatus projectStatusSnapshot)
+            AIStudioProjectStatus projectStatusSnapshot,
+            bool isActive = true)
         {
             if (key.CampaignId == Guid.Empty ||
                 key.OwnerCompanyId <= 0 ||
@@ -92,6 +94,14 @@ namespace MGT2_OverhaulMod.Systems.AIModels
 
             Key = key;
             ProjectStatusSnapshot = projectStatusSnapshot;
+            IsActive = isActive;
+        }
+
+        internal AIStudioProjectBinding MarkInactive()
+        {
+            return IsActive
+                ? new AIStudioProjectBinding(Key, ProjectStatusSnapshot, isActive: false)
+                : this;
         }
     }
 }

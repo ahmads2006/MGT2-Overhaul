@@ -39,6 +39,48 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                 _assignmentSequence);
         }
 
+        internal void RefreshProjectLifecycleState()
+        {
+            AIStudioProjectBinding[] activeBindings;
+            lock (_lock)
+            {
+                activeBindings = _bindings.Values
+                    .Where(binding => binding.IsActive)
+                    .ToArray();
+            }
+
+            foreach (AIStudioProjectBinding binding in activeBindings)
+            {
+                AIStudioProjectKey key = binding.Key;
+                if (!_validator.TryValidateProject(
+                    key.VanillaGameId,
+                    requireInDevelopment: false,
+                    out AIStudioProjectKey liveKey,
+                    out AIStudioProjectResolution resolution,
+                    out AIStudioOperationStatus status,
+                    out string error))
+                {
+                    Plugin.Log?.LogWarning(
+                        $"[AIStudioAssignmentManager] Could not refresh lifecycle for binding '{binding.BindingId}': " +
+                        $"{status}: {error}");
+                    continue;
+                }
+
+                if (liveKey != key)
+                {
+                    Plugin.Log?.LogWarning(
+                        $"[AIStudioAssignmentManager] Project identity changed while refreshing binding '{binding.BindingId}'.");
+                    continue;
+                }
+
+                if (resolution.Status == AIStudioProjectStatus.Released ||
+                    resolution.Status == AIStudioProjectStatus.Shelved)
+                {
+                    MarkBindingInactive(key);
+                }
+            }
+        }
+
         internal void ResetState()
         {
             lock (_lock)
@@ -97,7 +139,7 @@ namespace MGT2_OverhaulMod.Systems.AIModels
 
             if (!(token is JObject root) ||
                 !TryReadInt(root, "StateVersion", out int schemaVersion) ||
-                schemaVersion != 1 ||
+                (schemaVersion != 1 && schemaVersion != 2) ||
                 !TryReadInt(root, "AssignmentSequence", out int sequence) ||
                 sequence < 0 ||
                 !(root["ProjectBindings"] is JArray bindingTokens) ||
@@ -137,6 +179,16 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                     return false;
                 }
 
+                bool savedIsActive = true;
+                if (schemaVersion >= 2 &&
+                    !TryReadBool(bindingData, "IsActive", out savedIsActive))
+                {
+                    result = AIStudioRestorationResult.Failure(
+                        AIStudioRestorationStatus.MalformedPayload,
+                        "AI Studio project binding is missing its lifecycle state.");
+                    return false;
+                }
+
                 if (savedCampaignId != campaignId || savedCompanyId != companyId)
                 {
                     result = AIStudioRestorationResult.Failure(
@@ -146,11 +198,9 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                 }
 
                 AIStudioProjectKey key;
-                AIStudioProjectBinding binding;
                 try
                 {
                     key = new AIStudioProjectKey(savedCampaignId, savedCompanyId, gameId);
-                    binding = new AIStudioProjectBinding(key, savedStatus);
                 }
                 catch (ArgumentException ex)
                 {
@@ -160,21 +210,11 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                     return false;
                 }
 
-                if (!string.Equals(binding.BindingId, bindingId, StringComparison.Ordinal) ||
-                    !bindingIds.Add(bindingId) ||
-                    !stagedBindings.TryAddCompat(key, binding))
-                {
-                    result = AIStudioRestorationResult.Failure(
-                        AIStudioRestorationStatus.DuplicateIdentity,
-                        $"AI Studio project binding identity '{bindingId}' is duplicated or conflicting.");
-                    return false;
-                }
-
                 if (!_validator.TryValidateProject(
                     gameId,
-                    requireInDevelopment: true,
+                    requireInDevelopment: false,
                     out AIStudioProjectKey liveKey,
-                    out _,
+                    out AIStudioProjectResolution liveResolution,
                     out AIStudioOperationStatus projectStatus,
                     out string projectError))
                 {
@@ -188,6 +228,22 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                     result = AIStudioRestorationResult.Failure(
                         AIStudioRestorationStatus.IdentityMismatch,
                         $"AI Studio binding '{bindingId}' resolved to a different campaign/company/game identity.");
+                    return false;
+                }
+
+                bool isActive = savedIsActive &&
+                    liveResolution.Status == AIStudioProjectStatus.InDevelopment;
+                var binding = new AIStudioProjectBinding(
+                    key,
+                    savedStatus,
+                    isActive);
+                if (!string.Equals(binding.BindingId, bindingId, StringComparison.Ordinal) ||
+                    !bindingIds.Add(bindingId) ||
+                    !stagedBindings.TryAddCompat(key, binding))
+                {
+                    result = AIStudioRestorationResult.Failure(
+                        AIStudioRestorationStatus.DuplicateIdentity,
+                        $"AI Studio project binding identity '{bindingId}' is duplicated or conflicting.");
                     return false;
                 }
             }
@@ -350,7 +406,7 @@ namespace MGT2_OverhaulMod.Systems.AIModels
             state = state ?? AIStudioAssignmentState.Empty;
             return new JObject
             {
-                ["StateVersion"] = 1,
+                ["StateVersion"] = 2,
                 ["AssignmentSequence"] = state.AssignmentSequence,
                 ["ProjectBindings"] = new JArray(state.Bindings
                     .OrderBy(binding => binding.CampaignId)
@@ -362,7 +418,8 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                         ["OwnerCompanyId"] = binding.OwnerCompanyId,
                         ["VanillaGameId"] = binding.VanillaGameId,
                         ["BindingId"] = binding.BindingId,
-                        ["ProjectStatusSnapshot"] = binding.ProjectStatusSnapshot.ToString()
+                        ["ProjectStatusSnapshot"] = binding.ProjectStatusSnapshot.ToString(),
+                        ["IsActive"] = binding.IsActive
                     })),
                 ["ModelAssignments"] = new JArray(state.Assignments
                     .OrderBy(assignment => assignment.CampaignId)
@@ -442,6 +499,15 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                     out value);
         }
 
+        private static bool TryReadBool(JObject data, string key, out bool value)
+        {
+            value = false;
+            if (data[key]?.Type != JTokenType.Boolean)
+                return false;
+            value = (bool)data[key];
+            return true;
+        }
+
         private static bool TryReadGuid(JObject data, string key, out Guid value)
         {
             value = Guid.Empty;
@@ -454,13 +520,21 @@ namespace MGT2_OverhaulMod.Systems.AIModels
         {
             if (!_validator.TryValidateProject(
                 vanillaGameId,
-                requireInDevelopment: true,
+                requireInDevelopment: false,
                 out AIStudioProjectKey key,
                 out AIStudioProjectResolution resolution,
                 out AIStudioOperationStatus status,
                 out string error))
             {
                 return AIStudioOperationResult<AIStudioProjectBinding>.Failure(status, error);
+            }
+
+            if (resolution.Status != AIStudioProjectStatus.InDevelopment)
+            {
+                MarkBindingInactive(key);
+                return AIStudioOperationResult<AIStudioProjectBinding>.Failure(
+                    AIStudioOperationStatus.ProjectNotEligible,
+                    $"The vanilla game project is {resolution.Status}, not in development.");
             }
 
             lock (_lock)
@@ -512,7 +586,7 @@ namespace MGT2_OverhaulMod.Systems.AIModels
         {
             if (!TryResolveBoundProject(
                 vanillaGameId,
-                requireInDevelopment: false,
+                requireInDevelopment: true,
                 out AIStudioProjectKey key,
                 out AIStudioOperationStatus status,
                 out string error))
@@ -621,13 +695,54 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                 new ReadOnlyCollection<AIStudioModelAssignment>(assignments));
         }
 
-        public AIStudioOperationResult<AIStudioProjectBinding> GetProjectBinding(int vanillaGameId)
+        public AIStudioOperationResult<IReadOnlyList<AIStudioModelAssignment>> GetHistoricalAssignmentsForProject(
+            int vanillaGameId)
         {
-            if (!_validator.TryValidateProject(
+            if (!TryResolveBoundProject(
                 vanillaGameId,
                 requireInDevelopment: false,
                 out AIStudioProjectKey key,
-                out _,
+                out AIStudioOperationStatus status,
+                out string error))
+            {
+                return AIStudioOperationResult<IReadOnlyList<AIStudioModelAssignment>>.Failure(
+                    status,
+                    error);
+            }
+
+            AIStudioModelAssignment[] assignments;
+            lock (_lock)
+            {
+                assignments = _assignments
+                    .Where(pair => pair.Key.ProjectKey == key)
+                    .OrderBy(pair => pair.Key.WorkCategory)
+                    .Select(pair => pair.Value)
+                    .ToArray();
+            }
+
+            foreach (AIStudioModelAssignment assignment in assignments)
+            {
+                if (!TryValidateStoredAssignment(
+                    assignment,
+                    out AIStudioOperationStatus assignmentStatus,
+                    out string assignmentError))
+                {
+                    return AIStudioOperationResult<IReadOnlyList<AIStudioModelAssignment>>.Failure(
+                        assignmentStatus,
+                        assignmentError);
+                }
+            }
+
+            return AIStudioOperationResult<IReadOnlyList<AIStudioModelAssignment>>.Success(
+                new ReadOnlyCollection<AIStudioModelAssignment>(assignments));
+        }
+
+        public AIStudioOperationResult<AIStudioProjectBinding> GetProjectBinding(int vanillaGameId)
+        {
+            if (!TryResolveBoundProject(
+                vanillaGameId,
+                requireInDevelopment: false,
+                out AIStudioProjectKey key,
                 out AIStudioOperationStatus status,
                 out string error))
             {
@@ -651,11 +766,10 @@ namespace MGT2_OverhaulMod.Systems.AIModels
             string versionId,
             bool replacing)
         {
-            if (!_validator.TryValidateProject(
+            if (!TryResolveBoundProject(
                 vanillaGameId,
                 requireInDevelopment: true,
                 out AIStudioProjectKey key,
-                out _,
                 out AIStudioOperationStatus projectStatus,
                 out string projectError))
             {
@@ -680,11 +794,17 @@ namespace MGT2_OverhaulMod.Systems.AIModels
             var assignmentKey = new AssignmentKey(key, workCategory);
             lock (_lock)
             {
-                if (!_bindings.ContainsKey(key))
+                if (!_bindings.TryGetValue(key, out AIStudioProjectBinding binding))
                 {
                     return AIStudioOperationResult<AIStudioModelAssignment>.Failure(
                         AIStudioOperationStatus.BindingMissing,
                         "Bind the vanilla game project before assigning a model.");
+                }
+                if (!binding.IsActive)
+                {
+                    return AIStudioOperationResult<AIStudioModelAssignment>.Failure(
+                        AIStudioOperationStatus.ProjectNotEligible,
+                        "The AI Studio project binding is historical and cannot accept assignments.");
                 }
 
                 bool exists = _assignments.TryGetValue(
@@ -744,24 +864,61 @@ namespace MGT2_OverhaulMod.Systems.AIModels
         {
             if (!_validator.TryValidateProject(
                 vanillaGameId,
-                requireInDevelopment,
+                requireInDevelopment: false,
                 out key,
-                out _,
+                out AIStudioProjectResolution resolution,
                 out status,
                 out error))
             {
                 return false;
             }
 
-            lock (_lock)
+            if (requireInDevelopment &&
+                resolution.Status != AIStudioProjectStatus.InDevelopment)
             {
-                if (_bindings.ContainsKey(key))
-                    return true;
+                MarkBindingInactive(key);
+                status = AIStudioOperationStatus.ProjectNotEligible;
+                error = $"The vanilla game project is {resolution.Status}, not in development.";
+                return false;
             }
 
-            status = AIStudioOperationStatus.BindingMissing;
-            error = "The vanilla game project has no AI Studio binding.";
-            return false;
+            lock (_lock)
+            {
+                if (!_bindings.TryGetValue(key, out AIStudioProjectBinding binding))
+                {
+                    status = AIStudioOperationStatus.BindingMissing;
+                    error = "The vanilla game project has no AI Studio binding.";
+                    return false;
+                }
+
+                if (resolution.Status == AIStudioProjectStatus.Released ||
+                    resolution.Status == AIStudioProjectStatus.Shelved)
+                {
+                    binding = binding.MarkInactive();
+                    _bindings[key] = binding;
+                }
+
+                if (requireInDevelopment && !binding.IsActive)
+                {
+                    status = AIStudioOperationStatus.ProjectNotEligible;
+                    error = "The AI Studio project binding is historical and cannot be used as an active project.";
+                    return false;
+                }
+
+                return true;
+            }
+        }
+
+        private void MarkBindingInactive(AIStudioProjectKey key)
+        {
+            lock (_lock)
+            {
+                if (_bindings.TryGetValue(key, out AIStudioProjectBinding binding) &&
+                    binding.IsActive)
+                {
+                    _bindings[key] = binding.MarkInactive();
+                }
+            }
         }
 
         private bool TryValidateStoredAssignment(

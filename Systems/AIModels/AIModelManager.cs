@@ -4683,7 +4683,8 @@ namespace MGT2_OverhaulMod.Systems.AIModels
         {
             return token is JObject data &&
                 data["StateVersion"]?.Type == JTokenType.Integer &&
-                data["StateVersion"].Value<int>() == 1 &&
+                (data["StateVersion"].Value<int>() == 1 ||
+                 data["StateVersion"].Value<int>() == 2) &&
                 data["AssignmentSequence"]?.Type == JTokenType.Integer &&
                 data["AssignmentSequence"].Value<int>() == 0 &&
                 data["ProjectBindings"] is JArray bindings &&

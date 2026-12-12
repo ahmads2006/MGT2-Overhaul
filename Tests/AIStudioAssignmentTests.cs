@@ -331,6 +331,20 @@ namespace MGT2_OverhaulMod.Tests
                     fixture.Assignments.GetAssignmentsForProject(1).Value.Count == beforeFailureCount,
                 "AI Studio: failed assignment leaves all manager state unchanged");
 
+            AIStudioOperationResult<AIStudioModelAssignment> removed =
+                fixture.Assignments.RemoveAssignment(1, AIStudioWorkCategory.Graphics);
+            AIModel preserved = GetOwnedModel(fixture, "model-graphics");
+            bool reassigned = fixture.Assignments.AssignModel(
+                1,
+                AIStudioWorkCategory.Graphics,
+                "model-graphics",
+                AIModelVersion.CreateVersionId("model-graphics", 1)).Succeeded;
+            context.Assert(removed.Succeeded &&
+                    removed.Value.AssignmentId == initial.Value.AssignmentId &&
+                    preserved.Versions.Count == 2 &&
+                    reassigned,
+                "AI Studio: active assignment removal leaves immutable model version history untouched");
+
             fixture.Resolver.Set(1, CompanyId, AIStudioProjectStatus.Released);
             AIStudioOperationResult<AIStudioModelAssignment> releasedProjectAssignment =
                 fixture.Assignments.AssignModel(
@@ -339,18 +353,16 @@ namespace MGT2_OverhaulMod.Tests
                     "model-audio",
                     AIModelVersion.CreateVersionId("model-audio", 1));
             fixture.Resolver.Set(1, CompanyId, AIStudioProjectStatus.InDevelopment);
+            AIStudioOperationResult<IReadOnlyList<AIStudioModelAssignment>> activeAssignments =
+                fixture.Assignments.GetAssignmentsForProject(1);
+            AIStudioOperationResult<IReadOnlyList<AIStudioModelAssignment>> historicalAssignments =
+                fixture.Assignments.GetHistoricalAssignmentsForProject(1);
             context.Assert(releasedProjectAssignment.Status ==
                     AIStudioOperationStatus.ProjectNotEligible &&
-                    fixture.Assignments.GetAssignmentsForProject(1).Value.Count == beforeFailureCount,
-                "AI Studio: invalid project status prevents assignment without partial mutation");
-
-            AIStudioOperationResult<AIStudioModelAssignment> removed =
-                fixture.Assignments.RemoveAssignment(1, AIStudioWorkCategory.Graphics);
-            AIModel preserved = GetOwnedModel(fixture, "model-graphics");
-            context.Assert(removed.Succeeded &&
-                    removed.Value.AssignmentId == initial.Value.AssignmentId &&
-                    preserved.Versions.Count == 2,
-                "AI Studio: assignment removal leaves immutable model version history untouched");
+                    activeAssignments.Status == AIStudioOperationStatus.ProjectNotEligible &&
+                    historicalAssignments.Succeeded &&
+                    historicalAssignments.Value.Count == beforeFailureCount,
+                "AI Studio: observing release latches the binding inactive while preserving historical assignments");
 
             bool failedEvaluationRejected = false;
             try
