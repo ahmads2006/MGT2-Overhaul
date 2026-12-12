@@ -21,7 +21,7 @@ namespace MGT2_OverhaulMod.Tests
             RunSettlementTests(context);
             RunProvenanceTests(context);
             RunIsolationTests(context);
-            RunPersistenceV7(context);
+            RunPersistenceV8(context);
         }
 
         private static void RunIdentityTests(TestRunner.TestContext context)
@@ -584,7 +584,7 @@ namespace MGT2_OverhaulMod.Tests
                 "TaskContribution Isolation: 34. Technology contribution cannot enter training processor");
         }
 
-        private static void RunPersistenceV7(TestRunner.TestContext context)
+        private static void RunPersistenceV8(TestRunner.TestContext context)
         {
             Fixture fixture = CreateFixture();
             AIModelTrainingContributionResult acceptedTraining =
@@ -771,11 +771,11 @@ namespace MGT2_OverhaulMod.Tests
                 consumedWork == 1m &&
                 technologyTask != null &&
                 roundTrip,
-                "AIModels persistence v7: round-trip typed task lifecycle, provenance, technology objective/evidence, and Phase 6 consumption",
+                "AIModels persistence v8: round-trip typed task lifecycle, provenance, technology objective/evidence, and Phase 6 consumption",
                 restoreError ?? "No deserialization error");
             context.Assert(
                 JToken.DeepEquals(serialized, AIModelManagerPersistence.Serialize(stateForPersistence)),
-                "AIModels persistence v7: serialization is deterministic");
+                "AIModels persistence v8: serialization is deterministic");
             bool missingTechnologyCatalogRejected = !AIModelManagerPersistence.TryDeserialize(
                 serialized,
                 CampaignId,
@@ -786,7 +786,7 @@ namespace MGT2_OverhaulMod.Tests
                 out _);
             context.Assert(
                 missingTechnologyCatalogRejected,
-                "AIModels persistence v7: nonempty technology state is rejected without a runtime catalog");
+                "AIModels persistence v8: active technology project state is rejected without a runtime catalog");
             AIModelManager.AIModelManagerState beforeCatalogFailure =
                 fixture.Models.CaptureState();
             var missingCatalogPayload = new JObject
@@ -808,7 +808,7 @@ namespace MGT2_OverhaulMod.Tests
                 afterCatalogFailure.TrainingContributionConsumption.Count ==
                     beforeCatalogFailure.TrainingContributionConsumption.Count &&
                 JToken.DeepEquals(fixture.Identity.SaveData(), missingCatalogPayload),
-                "AIModels persistence v7: missing runtime catalog rejects candidate without partial publication");
+                "AIModels persistence v8: missing runtime catalog rejects candidate without partial publication");
 
             JObject overallocatedEvidence = (JObject)serialized.DeepClone();
             overallocatedEvidence["TechnologyProjects"][0]["EvidenceLimits"][0]["WorkLimit"] =
@@ -824,7 +824,7 @@ namespace MGT2_OverhaulMod.Tests
                 fixture.TechnologyCatalog);
             context.Assert(
                 inconsistentEvidenceRejected,
-                "AIModels persistence v7: reject evidence limits exceeding authoritative Phase 6 consumption");
+                "AIModels persistence v8: reject evidence limits exceeding authoritative Phase 6 consumption");
 
             JObject legacyV6 = (JObject)serialized.DeepClone();
             legacyV6["StateVersion"] = 6;
@@ -852,7 +852,7 @@ namespace MGT2_OverhaulMod.Tests
                 !migrated.TechnologyProjects.Any();
             context.Assert(
                 migratedV6,
-                "AIModels persistence v7: v6 migration preserves Phase 6 and AI Studio data without inventing task identity");
+                "AIModels persistence v8: v6 migration preserves Phase 6 and AI Studio data without inventing task identity");
 
             JObject missingV7Fields = (JObject)serialized.DeepClone();
             missingV7Fields.Property("Tasks").Remove();
@@ -874,7 +874,7 @@ namespace MGT2_OverhaulMod.Tests
                 defaults.TechnologyProjects.Count == 0;
             context.Assert(
                 optionalDefaults,
-                "AIModels persistence v7: missing optional fields default safely and keep legacy provenance unbound");
+                "AIModels persistence v8: missing optional fields default safely and keep legacy provenance unbound");
 
             JObject malformed = (JObject)serialized.DeepClone();
             malformed["Tasks"][0]["TaskId"] = "technology-development:wrong";
@@ -889,7 +889,7 @@ namespace MGT2_OverhaulMod.Tests
                 fixture.TechnologyCatalog);
             context.Assert(
                 rejectedMalformed,
-                "AIModels persistence v7: reject a task ID inconsistent with its stable identity");
+                "AIModels persistence v8: reject a task ID inconsistent with its stable identity");
         }
 
         private static Fixture CreateFixture(

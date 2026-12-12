@@ -924,7 +924,7 @@ namespace MGT2_OverhaulMod.Tests
             AIModelTrainingWeekResult processed = Tick(source, 1);
             JObject payload = (JObject)source.Identity.SaveData();
             context.Assert(processed.Status == AIModelTrainingWeekStatus.Processed &&
-                    (int)payload["ModelData"]["StateVersion"] == 7 &&
+                    (int)payload["ModelData"]["StateVersion"] == 8 &&
                     (decimal)payload["ModelData"]["BaseComputeCapacity"] == 1m &&
                     (decimal)payload["ModelData"]["TrainingContributionConsumption"][0]["ConsumedWork"] == 80m &&
                     (decimal)payload["ModelData"]["Projects"][0]["TrainingWorkCompleted"] == 80m &&

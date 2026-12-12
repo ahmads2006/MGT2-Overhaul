@@ -9,7 +9,7 @@ namespace MGT2_OverhaulMod.Systems.AIModels
 {
     internal static partial class AIModelManagerPersistence
     {
-        private const int StateVersion = 7;
+        private const int StateVersion = 8;
         private const int EvaluationStateVersion = 5;
 
         public static JObject Serialize(AIModelManager.AIModelManagerState state)
@@ -152,6 +152,7 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                         campaignId,
                         companyId,
                         catalog,
+                        technologyCatalog,
                         projects,
                         version,
                         out AIModel model,
@@ -519,8 +520,27 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                     ["PreviousVersionNumber"] = version.PreviousVersionNumber.HasValue
                         ? new JValue(version.PreviousVersionNumber.Value)
                         : JValue.CreateNull(),
-                    ["PreviousVersionId"] = version.PreviousVersionId
+                    ["PreviousVersionId"] = version.PreviousVersionId,
+                    ["TechnologySnapshot"] = SerializeTechnologySnapshot(
+                        version.TechnologySnapshot)
                 }))
+            };
+        }
+
+        private static JObject SerializeTechnologySnapshot(
+            AIModelTechnologySnapshot snapshot)
+        {
+            return new JObject
+            {
+                ["Availability"] = snapshot.Availability.ToString(),
+                ["States"] = new JArray(snapshot.States
+                    .OrderBy(item => item.Key, StringComparer.Ordinal)
+                    .Select(item => new JObject
+                    {
+                        ["TechnologyId"] = item.Key,
+                        ["IsAcquired"] = item.Value.IsAcquired,
+                        ["DevelopmentLevel"] = item.Value.DevelopmentLevel
+                    }))
             };
         }
 
@@ -830,6 +850,7 @@ namespace MGT2_OverhaulMod.Systems.AIModels
             Guid campaignId,
             int companyId,
             AIModelCatalog catalog,
+            AIModelTechnologyCatalog technologyCatalog,
             IReadOnlyDictionary<string, AIModelTrainingProject> projects,
             int stateVersion,
             out AIModel model,
@@ -888,6 +909,15 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                     error = $"Model '{modelId}' version {versionNumber} has invalid date or predecessor metadata.";
                     return false;
                 }
+                if (!TryParseTechnologySnapshot(
+                        versionData["TechnologySnapshot"],
+                        stateVersion,
+                        specializationId,
+                        out AIModelTechnologySnapshot technologySnapshot))
+                {
+                    error = $"Model '{modelId}' version {versionNumber} has an invalid or unavailable technology snapshot.";
+                    return false;
+                }
 
                 try
                 {
@@ -896,7 +926,8 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                         versionNumber,
                         project,
                         project.Evaluation,
-                        releaseDate);
+                        releaseDate,
+                        technologySnapshot);
                     if (version.PreviousVersionNumber != previousVersion ||
                         !string.Equals(version.CampaignId, modelCampaignId, StringComparison.OrdinalIgnoreCase) ||
                         !string.Equals(version.OwnerCompanyId, ownerCompanyId, StringComparison.Ordinal) ||
@@ -942,6 +973,64 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                 return false;
             }
 
+        }
+
+        private static bool TryParseTechnologySnapshot(
+            JToken token,
+            int stateVersion,
+            string specializationId,
+            out AIModelTechnologySnapshot snapshot)
+        {
+            snapshot = null;
+            if (stateVersion < 8)
+            {
+                snapshot = AIModelTechnologySnapshot.LegacyUnavailable;
+                return true;
+            }
+
+            if (!(token is JObject data) ||
+                !TryString(data, "Availability", out string availabilityName) ||
+                !Enum.TryParse(
+                    availabilityName,
+                    ignoreCase: false,
+                    out AIModelTechnologySnapshotAvailability availability) ||
+                !Enum.IsDefined(
+                    typeof(AIModelTechnologySnapshotAvailability),
+                    availability) ||
+                !string.Equals(
+                    Enum.GetName(
+                        typeof(AIModelTechnologySnapshotAvailability),
+                        availability),
+                    availabilityName,
+                    StringComparison.Ordinal) ||
+                !(data["States"] is JArray stateTokens))
+                return false;
+
+            if (availability ==
+                AIModelTechnologySnapshotAvailability.LegacyUnavailable)
+            {
+                if (stateTokens.Count != 0)
+                    return false;
+                snapshot = AIModelTechnologySnapshot.LegacyUnavailable;
+                return true;
+            }
+
+            var states = new List<KeyValuePair<string, AIModelTechnologyState>>();
+            foreach (JToken stateToken in stateTokens)
+            {
+                if (!(stateToken is JObject stateData) ||
+                    !TryString(stateData, "TechnologyId", out string technologyId) ||
+                    !TryParseTechnologyState(stateToken, out AIModelTechnologyState state))
+                    return false;
+                states.Add(new KeyValuePair<string, AIModelTechnologyState>(
+                    technologyId,
+                    state));
+            }
+
+            return AIModelTechnologySnapshot.TryRestoreCaptured(
+                states,
+                specializationId,
+                out snapshot);
         }
 
         private static bool TryParseEvaluation(

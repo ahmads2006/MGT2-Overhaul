@@ -50,7 +50,7 @@ namespace MGT2_OverhaulMod.Tests
 
             JToken payload = identity.SaveData();
             bool aiStudioPersistsInExistingPayload =
-                (int)payload["ModelData"]["StateVersion"] == 7 &&
+                (int)payload["ModelData"]["StateVersion"] == 8 &&
                 payload["ModelData"]["AIStudio"] != null;
 
             identity.LoadData(payload);

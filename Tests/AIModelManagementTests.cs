@@ -14,10 +14,13 @@ namespace MGT2_OverhaulMod.Tests
     {
         private static readonly Guid CampaignId =
             Guid.Parse("3599fc49-d83b-4774-8399-e8dfe32d4bbc");
+        private const string SnapshotTechnologyId =
+            "ai-technology.version-snapshot-test";
 
         public static void Run(TestRunner.TestContext context, string testDirectory)
         {
             RunModelAndProjectManagement(context);
+            RunVersionTechnologySnapshots(context);
             RunDepartmentAssignments(context);
             RunTechnologyTaskOwnership(context);
             RunPersistence(context, testDirectory);
@@ -151,6 +154,100 @@ namespace MGT2_OverhaulMod.Tests
                     out _,
                     out _),
                 "AIModelManager: fail closed when current company context is unavailable");
+        }
+
+        private static void RunVersionTechnologySnapshots(
+            TestRunner.TestContext context)
+        {
+            Fixture fixture = CreateFixture(CampaignId, 421, completeResearch: true);
+            fixture.Models.TryCreateModel(
+                "model-release-snapshot",
+                "ai-model.graphics",
+                out _,
+                out _);
+            fixture.Models.TryCreateInitialProject(
+                "project-release-snapshot",
+                "model-release-snapshot",
+                out _,
+                out _);
+
+            AIModelTechnologyCatalog technologyCatalog =
+                CreateSnapshotTechnologyCatalog();
+            AIModelTechnologyStateSet initialTechnologyState =
+                CreateSnapshotTechnologyState(technologyCatalog, level: 1);
+            bool technologyStateCreated =
+                fixture.Models.TryCreateTechnologyProjectState(
+                    "project-release-snapshot",
+                    initialTechnologyState,
+                    technologyCatalog,
+                    out _,
+                    out _);
+            AIModel initialModel = GetModel(
+                fixture.Models,
+                "model-release-snapshot");
+            AIModelTrainingProject evaluatedInitial =
+                CreateEvaluatedProject(
+                    initialModel,
+                    "project-release-snapshot",
+                    sourceVersionNumber: null);
+            PublishEvaluatedProject(fixture.Models, evaluatedInitial);
+
+            bool initialReleased = fixture.Models.TryReleaseVersion(
+                evaluatedInitial.ProjectId,
+                evaluatedInitial.Evaluation,
+                out AIModelVersion versionOne,
+                out AIModelEvaluationStatus initialStatus,
+                out string initialError);
+
+            bool improvementCreated = fixture.Models.TryCreateImprovementProject(
+                "project-release-snapshot-improvement",
+                "model-release-snapshot",
+                out _,
+                out _);
+            AIModelTechnologyStateSet improvedTechnologyState =
+                CreateSnapshotTechnologyState(technologyCatalog, level: 2);
+            bool improvementTechnologyStateCreated =
+                improvementCreated &&
+                fixture.Models.TryCreateTechnologyProjectState(
+                    "project-release-snapshot-improvement",
+                    improvedTechnologyState,
+                    technologyCatalog,
+                    out _,
+                    out _);
+            AIModel improvedModel = GetModel(
+                fixture.Models,
+                "model-release-snapshot");
+            AIModelTrainingProject evaluatedImprovement =
+                CreateEvaluatedProject(
+                    improvedModel,
+                    "project-release-snapshot-improvement",
+                    sourceVersionNumber: 1);
+            PublishEvaluatedProject(fixture.Models, evaluatedImprovement);
+
+            bool improvementReleased = fixture.Models.TryReleaseVersion(
+                evaluatedImprovement.ProjectId,
+                evaluatedImprovement.Evaluation,
+                out AIModelVersion versionTwo,
+                out AIModelEvaluationStatus improvementStatus,
+                out string improvementError);
+
+            context.Assert(
+                technologyStateCreated &&
+                initialReleased &&
+                initialStatus == AIModelEvaluationStatus.Released &&
+                versionOne.TechnologySnapshot.Availability ==
+                    AIModelTechnologySnapshotAvailability.Captured &&
+                versionOne.TechnologySnapshot.States[SnapshotTechnologyId]
+                    .DevelopmentLevel == 1 &&
+                improvementTechnologyStateCreated &&
+                improvementReleased &&
+                improvementStatus == AIModelEvaluationStatus.Released &&
+                versionTwo.TechnologySnapshot.States[SnapshotTechnologyId]
+                    .DevelopmentLevel == 2 &&
+                versionOne.TechnologySnapshot.States[SnapshotTechnologyId]
+                    .DevelopmentLevel == 1,
+                "AIModelManager: each release captures its project's technology state without changing earlier versions",
+                initialError ?? improvementError ?? "No release error");
         }
 
         private static void RunDepartmentAssignments(TestRunner.TestContext context)
@@ -583,8 +680,109 @@ namespace MGT2_OverhaulMod.Tests
                     out AIModel restoredVersionedModel,
                     out _) &&
                     restoredVersionedModel.Versions.Count == 1 &&
-                    restoredVersionedModel.Versions[0].SourceTrainingProjectId == releasedProject.ProjectId,
+                    restoredVersionedModel.Versions[0].SourceTrainingProjectId == releasedProject.ProjectId &&
+                    restoredVersionedModel.Versions[0].TechnologySnapshot.Availability ==
+                        AIModelTechnologySnapshotAvailability.Captured &&
+                    restoredVersionedModel.Versions[0].TechnologySnapshot.States.Count == 0,
                 "AIModels persistence: released version history and evaluation provenance survive round trip");
+
+            AIModelTechnologyCatalog technologyCatalog =
+                CreateSnapshotTechnologyCatalog();
+            AIModelTechnologySnapshot capturedTechnologySnapshot =
+                AIModelTechnologySnapshot.Capture(
+                    CreateSnapshotTechnologyState(technologyCatalog, level: 2),
+                    technologyCatalog,
+                    "ai-model.graphics");
+            AIModel capturedSnapshotModel = CreateReleasedModel(
+                "model-snapshot-persist",
+                CampaignId,
+                421,
+                out AIModelTrainingProject snapshotProject,
+                capturedTechnologySnapshot);
+            AIModelTrainingContribution snapshotContribution =
+                CreateReleasedContribution(capturedSnapshotModel, snapshotProject, 421);
+            var snapshotState = new AIModelManager.AIModelManagerState(
+                new[] { capturedSnapshotModel },
+                new[] { snapshotProject },
+                new Dictionary<int, string>(),
+                0,
+                0,
+                new[] { snapshotContribution },
+                1m,
+                null,
+                new Dictionary<Guid, decimal>
+                {
+                    [snapshotContribution.ContributionId] = 1m
+                });
+            JObject snapshotPayload = AIModelManagerPersistence.Serialize(snapshotState);
+            bool snapshotRoundTrip = AIModelManagerPersistence.TryDeserialize(
+                    snapshotPayload,
+                    CampaignId,
+                    421,
+                    AIModelCatalog.CreateDefault(AIResearchCatalog.CreateDefault()),
+                    1m,
+                    out AIModelManager.AIModelManagerState restoredSnapshotState,
+                    out _) &&
+                restoredSnapshotState.Models.Single()
+                    .Versions.Single()
+                    .TechnologySnapshot.States[SnapshotTechnologyId]
+                    .DevelopmentLevel == 2 &&
+                JToken.DeepEquals(
+                    snapshotPayload,
+                    AIModelManagerPersistence.Serialize(restoredSnapshotState));
+            context.Assert(
+                (int)snapshotPayload["StateVersion"] == 8 &&
+                snapshotRoundTrip,
+                "AIModels persistence v8: preserve the complete snapshot without a live technology catalog");
+
+            JObject legacyV7 = (JObject)snapshotPayload.DeepClone();
+            legacyV7["StateVersion"] = 7;
+            foreach (JToken legacyVersion in legacyV7["Models"]
+                .SelectMany(modelData => (JArray)modelData["Versions"]))
+            {
+                ((JObject)legacyVersion).Property("TechnologySnapshot").Remove();
+            }
+            bool migratedV7 = AIModelManagerPersistence.TryDeserialize(
+                    legacyV7,
+                    CampaignId,
+                    421,
+                    AIModelCatalog.CreateDefault(AIResearchCatalog.CreateDefault()),
+                    1m,
+                    out AIModelManager.AIModelManagerState migratedV7State,
+                    out _,
+                    technologyCatalog) &&
+                migratedV7State.Models.Single()
+                    .Versions.Single()
+                    .TechnologySnapshot.Availability ==
+                    AIModelTechnologySnapshotAvailability.LegacyUnavailable &&
+                migratedV7State.Models.Single()
+                    .Versions.Single()
+                    .TechnologySnapshot.States.Count == 0;
+            JObject migratedV8 = migratedV7
+                ? AIModelManagerPersistence.Serialize(migratedV7State)
+                : null;
+            context.Assert(
+                migratedV7 &&
+                (int)migratedV8["StateVersion"] == 8 &&
+                (string)migratedV8["Models"][0]["Versions"][0]["TechnologySnapshot"]["Availability"] ==
+                    AIModelTechnologySnapshotAvailability.LegacyUnavailable.ToString() &&
+                ((JArray)migratedV8["Models"][0]["Versions"][0]["TechnologySnapshot"]["States"]).Count == 0,
+                "AIModels persistence v8: v7 versions migrate with explicit LegacyUnavailable snapshots and no fabricated states");
+
+            JObject malformedSnapshot = (JObject)snapshotPayload.DeepClone();
+            malformedSnapshot["Models"][0]["Versions"][0]["TechnologySnapshot"]["States"][0]
+                ["DevelopmentLevel"] = 0;
+            context.Assert(
+                !AIModelManagerPersistence.TryDeserialize(
+                    malformedSnapshot,
+                    CampaignId,
+                    421,
+                    AIModelCatalog.CreateDefault(AIResearchCatalog.CreateDefault()),
+                    1m,
+                    out _,
+                    out _,
+                    technologyCatalog),
+                "AIModels persistence v8: reject a snapshot whose level is invalid for its state");
 
             Fixture sameSave = CreateFixture(CampaignId, 421, completeResearch: true);
             sameSave.Models.TryCreateModel("model-same-save", "ai-model.graphics", out _, out _);
@@ -621,7 +819,7 @@ namespace MGT2_OverhaulMod.Tests
             context.Assert(migration.Identity.CampaignId == CampaignId &&
                     (int)migrated["PayloadVersion"] == CampaignIdentityManager.CurrentPayloadVersion &&
                     (string)migrated["CampaignId"] == CampaignId.ToString("D") &&
-                    (int)migrated["ModelData"]["StateVersion"] == 7,
+                    (int)migrated["ModelData"]["StateVersion"] == 8,
                 "AIModels persistence: migrate v1 identity without generating or changing CampaignId");
 
             string recoveryDirectory = Path.Combine(testDirectory, "ai-model-load-recovery");
@@ -773,7 +971,8 @@ namespace MGT2_OverhaulMod.Tests
             string modelId,
             Guid campaignId,
             int companyId,
-            out AIModelTrainingProject project)
+            out AIModelTrainingProject project,
+            AIModelTechnologySnapshot technologySnapshot = null)
         {
             AIModel model = new AIModel(
                 modelId,
@@ -787,25 +986,43 @@ namespace MGT2_OverhaulMod.Tests
                 1,
                 project,
                 project.Evaluation,
-                new AIModelGameDate(1, 2, 1));
+                new AIModelGameDate(1, 2, 1),
+                technologySnapshot ?? AIModelTechnologySnapshot.Empty);
             return model.WithReleasedVersion(version);
         }
 
         private static AIModelTrainingProject CreateReleasedProject(AIModel model)
         {
-            AIModelTrainingProject project =
-                AIModelTrainingProject.CreateInitialDevelopment("release-source-" + model.ModelId, model);
+            return CreateEvaluatedProject(
+                    model,
+                    "release-source-" + model.ModelId,
+                    sourceVersionNumber: null)
+                .TryTransitionTo(AIModelTrainingProjectState.Released)
+                .Project;
+        }
+
+        private static AIModelTrainingProject CreateEvaluatedProject(
+            AIModel model,
+            string projectId,
+            int? sourceVersionNumber)
+        {
+            AIModelTrainingProject project = sourceVersionNumber.HasValue
+                ? AIModelTrainingProject.CreateImprovement(
+                    projectId,
+                    model,
+                    sourceVersionNumber.Value)
+                : AIModelTrainingProject.CreateInitialDevelopment(projectId, model);
             project = project.TryTransitionTo(AIModelTrainingProjectState.Prepared).Project;
             project = project.TryTransitionTo(AIModelTrainingProjectState.Training).Project;
             project = project.WithTrainingProgress(1m, 1, 1m, 1);
             var evaluation = new ModelEvaluationResult(
-                "evaluation-" + model.ModelId,
+                "evaluation-" + model.ModelId + "-" + project.ProjectId,
                 model.CampaignId,
                 model.OwnerCompanyId,
                 model.ModelId,
                 model.TypeId,
                 project.ProjectId,
-                project.SourceVersionNumber,
+                sourceVersionNumber,
                 "ai-model.evaluation.v1",
                 new AIModelGameDate(1, 2, 1),
                 new[]
@@ -822,7 +1039,76 @@ namespace MGT2_OverhaulMod.Tests
             project = project.TryTransitionTo(
                 AIModelTrainingProjectState.EvaluatedPassed,
                 evaluation).Project;
-            return project.TryTransitionTo(AIModelTrainingProjectState.Released).Project;
+            return project;
+        }
+
+        private static AIModelTechnologyCatalog CreateSnapshotTechnologyCatalog()
+        {
+            AIResearchCatalog research = AIResearchCatalog.CreateDefault();
+            AIModelCatalog modelCatalog = AIModelCatalog.CreateDefault(research);
+            var technologyCatalog = new AIModelTechnologyCatalog(
+                modelCatalog,
+                research);
+            if (!technologyCatalog.TryRegister(
+                    new AIModelTechnologyDefinition(
+                        SnapshotTechnologyId,
+                        "ai_technology.snapshot_test.name",
+                        "ai_technology.snapshot_test.description",
+                        "ai-capability.snapshot-test",
+                        new[] { "ai-model.graphics" },
+                        AIModelTechnologyProgressionType.Progressive,
+                        3),
+                    out string error))
+            {
+                throw new InvalidOperationException(error);
+            }
+
+            return technologyCatalog;
+        }
+
+        private static AIModelTechnologyStateSet CreateSnapshotTechnologyState(
+            AIModelTechnologyCatalog technologyCatalog,
+            int level)
+        {
+            return AIModelTechnologyStateSet.Create(
+                new[]
+                {
+                    new KeyValuePair<string, AIModelTechnologyState>(
+                        SnapshotTechnologyId,
+                        new AIModelTechnologyState(true, level))
+                },
+                technologyCatalog,
+                isComplete: true);
+        }
+
+        private static void PublishEvaluatedProject(
+            AIModelManager manager,
+            AIModelTrainingProject evaluatedProject)
+        {
+            AIModelManager.AIModelManagerState state = manager.CaptureState();
+            AIModelTrainingProject[] projects = state.Projects
+                .Where(project => !string.Equals(
+                    project.ProjectId,
+                    evaluatedProject.ProjectId,
+                    StringComparison.Ordinal))
+                .Concat(new[] { evaluatedProject })
+                .ToArray();
+            manager.PublishState(new AIModelManager.AIModelManagerState(
+                state.Models,
+                projects,
+                state.Assignments,
+                state.ModelSequence,
+                state.ProjectSequence,
+                state.TrainingContributions,
+                state.BaseComputeCapacity,
+                state.LastProcessedTrainingWeek,
+                state.TrainingContributionConsumption,
+                state.AIStudioPayload,
+                state.AIStudioState,
+                state.AIStudioPayloadRequired,
+                state.TaskAssignments,
+                state.TaskContributions,
+                state.TechnologyProjects));
         }
 
         private static AIModelTrainingContribution CreateReleasedContribution(

@@ -26,11 +26,11 @@ namespace MGT2_OverhaulMod.Tests
             Fixture empty = CreateFixture();
             JObject emptyPayload = (JObject)empty.Identity.SaveData();
             context.Assert(
-                (int)emptyPayload["ModelData"]["StateVersion"] == 7 &&
+                (int)emptyPayload["ModelData"]["StateVersion"] == 8 &&
                 (int)emptyPayload["ModelData"]["AIStudio"]["StateVersion"] == 1 &&
                 ((JArray)emptyPayload["ModelData"]["AIStudio"]["ProjectBindings"]).Count == 0 &&
                 ((JArray)emptyPayload["ModelData"]["AIStudio"]["ModelAssignments"]).Count == 0,
-                "AI Studio persistence: serialize an empty studio state in inner schema v7");
+                "AI Studio persistence: serialize an empty studio state in inner schema v8");
 
             Fixture source = CreateFixture();
             context.Assert(source.Assignments.BindProject(1).Succeeded &&
@@ -123,7 +123,7 @@ namespace MGT2_OverhaulMod.Tests
                 context.Assert(
                     fixture.Identity.CampaignId == CampaignId &&
                     fixture.Identity.LastAIStudioRestorationResult?.Succeeded == true &&
-                    (int)migrated["ModelData"]["StateVersion"] == 7 &&
+                    (int)migrated["ModelData"]["StateVersion"] == 8 &&
                     ((JArray)migrated["ModelData"]["AIStudio"]["ProjectBindings"]).Count == 0 &&
                     ((JArray)migrated["ModelData"]["AIStudio"]["ModelAssignments"]).Count == 0,
                     $"AI Studio persistence: migrate inner v{version} to v7 with empty studio state");
@@ -139,8 +139,8 @@ namespace MGT2_OverhaulMod.Tests
             context.Assert(
                 legacyRoot.Identity.CampaignId == CampaignId &&
                 (int)migratedRoot["PayloadVersion"] == CampaignIdentityManager.CurrentPayloadVersion &&
-                (int)migratedRoot["ModelData"]["StateVersion"] == 7,
-                "AI Studio persistence: preserve legacy root campaign identity while emitting inner v7");
+                (int)migratedRoot["ModelData"]["StateVersion"] == 8,
+                "AI Studio persistence: preserve legacy root campaign identity while emitting inner v8");
 
             Fixture populatedV5 = CreateFixture();
             JObject populatedV5Payload = (JObject)populatedV5.Identity.SaveData();
@@ -166,7 +166,7 @@ namespace MGT2_OverhaulMod.Tests
                 restoredProjects &&
                 projects.Any(project => project.State == AIModelTrainingProjectState.Prepared) &&
                 contributions.Count == 4 &&
-                (int)migratedV5["ModelData"]["StateVersion"] == 7 &&
+                (int)migratedV5["ModelData"]["StateVersion"] == 8 &&
                 ((JArray)migratedV5["ModelData"]["AIStudio"]["ProjectBindings"]).Count == 0,
                 "AI Studio persistence: v5-to-v6 migration preserves model versions, training state, and contribution history");
         }

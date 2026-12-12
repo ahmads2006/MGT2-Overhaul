@@ -22,6 +22,7 @@ namespace MGT2_OverhaulMod.Systems.AIModels
             : null;
         public string SourceVersionId => PreviousVersionId;
         public ModelEvaluationResult Evaluation { get; }
+        public AIModelTechnologySnapshot TechnologySnapshot { get; }
 
         public AIModelVersion(
             string modelId,
@@ -33,7 +34,8 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                 versionNumber,
                 project,
                 evaluation,
-                evaluation != null ? evaluation.EvaluationDate : default(AIModelGameDate))
+                evaluation != null ? evaluation.EvaluationDate : default(AIModelGameDate),
+                AIModelTechnologySnapshot.Empty)
         {
         }
 
@@ -43,6 +45,23 @@ namespace MGT2_OverhaulMod.Systems.AIModels
             AIModelTrainingProject project,
             ModelEvaluationResult evaluation,
             AIModelGameDate releaseDate)
+            : this(
+                modelId,
+                versionNumber,
+                project,
+                evaluation,
+                releaseDate,
+                AIModelTechnologySnapshot.Empty)
+        {
+        }
+
+        public AIModelVersion(
+            string modelId,
+            int versionNumber,
+            AIModelTrainingProject project,
+            ModelEvaluationResult evaluation,
+            AIModelGameDate releaseDate,
+            AIModelTechnologySnapshot technologySnapshot)
         {
             AIModel.RequireIdentifier(modelId, nameof(modelId));
             if (versionNumber <= 0)
@@ -51,6 +70,8 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                 throw new ArgumentNullException(nameof(project));
             if (evaluation == null)
                 throw new ArgumentNullException(nameof(evaluation));
+            if (technologySnapshot == null)
+                throw new ArgumentNullException(nameof(technologySnapshot));
             if (releaseDate.Year < 1)
                 throw new ArgumentException("Release date must be a valid in-game date.", nameof(releaseDate));
             if (project.State != AIModelTrainingProjectState.Released ||
@@ -104,6 +125,7 @@ namespace MGT2_OverhaulMod.Systems.AIModels
             ReleaseDate = releaseDate;
             PreviousVersionNumber = project.SourceVersionNumber;
             Evaluation = evaluation;
+            TechnologySnapshot = technologySnapshot;
         }
 
         public static string CreateVersionId(string modelId, int versionNumber)

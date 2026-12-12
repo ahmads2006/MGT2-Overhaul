@@ -216,6 +216,57 @@ namespace MGT2_OverhaulMod.Systems.AIModels
             return Success(state, null, null, null);
         }
 
+        internal bool TryCreateReleaseSnapshot(
+            AIModelTrainingProject project,
+            AIModel model,
+            out AIModelTechnologySnapshot snapshot,
+            out string error)
+        {
+            snapshot = null;
+            error = null;
+            if (project == null ||
+                model == null ||
+                !string.Equals(project.ProjectId, ProjectId, StringComparison.Ordinal) ||
+                !string.Equals(project.TargetModelId, ModelId, StringComparison.Ordinal) ||
+                !string.Equals(project.CampaignId, CampaignId, StringComparison.Ordinal) ||
+                !string.Equals(project.OwnerCompanyId, OwnerCompanyId, StringComparison.Ordinal) ||
+                !string.Equals(model.ModelId, ModelId, StringComparison.Ordinal) ||
+                !string.Equals(model.CampaignId, CampaignId, StringComparison.Ordinal) ||
+                !string.Equals(model.OwnerCompanyId, OwnerCompanyId, StringComparison.Ordinal) ||
+                !string.Equals(model.TypeId, SpecializationId, StringComparison.Ordinal) ||
+                project.SourceVersionNumber != SourceVersionNumber ||
+                !string.Equals(
+                    SourceVersionId,
+                    SourceVersionNumber.HasValue
+                        ? AIModelVersion.CreateVersionId(ModelId, SourceVersionNumber.Value)
+                        : null,
+                    StringComparison.Ordinal))
+            {
+                error = "Technology state does not match the model release project identity.";
+                return false;
+            }
+
+            if (CandidateStates == null || !CandidateStates.IsComplete)
+            {
+                error = "A complete technology state is required to release this model version.";
+                return false;
+            }
+
+            try
+            {
+                snapshot = AIModelTechnologySnapshot.Capture(
+                    CandidateStates,
+                    _technologyCatalog,
+                    SpecializationId);
+                return true;
+            }
+            catch (ArgumentException ex)
+            {
+                error = $"Technology state cannot be captured for model release: {ex.Message}";
+                return false;
+            }
+        }
+
         public AIModelProjectTechnologyResult TryCreateObjectiveForLiveProject(
             AIModelTrainingProject liveProject,
             AIModel liveModel,

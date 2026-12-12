@@ -877,7 +877,7 @@ namespace MGT2_OverhaulMod.Tests
                 });
             JObject payload = (JObject)source.Identity.SaveData();
             context.Assert(accepted.IsAccepted &&
-                    (int)payload["ModelData"]["StateVersion"] == 7 &&
+                    (int)payload["ModelData"]["StateVersion"] == 8 &&
                     ((JArray)payload["ModelData"]["TrainingContributions"]).Count == 1,
                 "AIModelTrainingPersistence: accepted records are stored in AIModels inner state v7");
 

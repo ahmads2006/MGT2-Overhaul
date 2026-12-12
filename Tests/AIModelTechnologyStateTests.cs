@@ -16,6 +16,7 @@ namespace MGT2_OverhaulMod.Tests
         {
             StateValidation(context);
             StateSetAvailabilityAndSnapshots(context);
+            TechnologySnapshotImmutability(context);
             Transitions(context);
             RequirementEvaluatorIntegration(context);
         }
@@ -145,6 +146,77 @@ namespace MGT2_OverhaulMod.Tests
                     isComplete: true).Availability ==
                     AIModelTechnologyStateSetAvailability.Malformed,
                 "AIModelTechnologyStateSet: reject unregistered technology IDs");
+        }
+
+        private static void TechnologySnapshotImmutability(
+            TestRunner.TestContext context)
+        {
+            AIModelTechnologyCatalog catalog = CreateCatalog();
+            var sourceStates = new List<KeyValuePair<string, AIModelTechnologyState>>
+            {
+                Pair(ProgressiveId, new AIModelTechnologyState(true, 2)),
+                Pair(BinaryId, new AIModelTechnologyState(false, 0))
+            };
+            AIModelTechnologyStateSet current = AIModelTechnologyStateSet.Create(
+                sourceStates,
+                catalog,
+                isComplete: true);
+            AIModelTechnologySnapshot snapshot = AIModelTechnologySnapshot.Capture(
+                current,
+                catalog,
+                Graphics);
+            sourceStates.Clear();
+
+            var laterStates = AIModelTechnologyStateSet.Create(
+                new[]
+                {
+                    Pair(ProgressiveId, new AIModelTechnologyState(true, 3)),
+                    Pair(BinaryId, new AIModelTechnologyState(true, 1))
+                },
+                catalog,
+                isComplete: true);
+
+            bool readOnly = false;
+            try
+            {
+                ((IDictionary<string, AIModelTechnologyState>)snapshot.States)
+                    .Clear();
+            }
+            catch (NotSupportedException)
+            {
+                readOnly = true;
+            }
+
+            context.Assert(
+                snapshot.Availability == AIModelTechnologySnapshotAvailability.Captured &&
+                snapshot.States.Count == 2 &&
+                snapshot.States[ProgressiveId].DevelopmentLevel == 2 &&
+                !snapshot.States[BinaryId].IsAcquired &&
+                laterStates.States[ProgressiveId].DevelopmentLevel == 3 &&
+                laterStates.States[BinaryId].IsAcquired &&
+                readOnly &&
+                snapshot.States[ProgressiveId].DevelopmentLevel == 2 &&
+                !snapshot.States[BinaryId].IsAcquired,
+                "AIModelTechnologySnapshot: released state is detached and immutable after later progression");
+
+            bool incompleteRejected = false;
+            try
+            {
+                AIModelTechnologySnapshot.Capture(
+                    AIModelTechnologyStateSet.Create(
+                        Array.Empty<KeyValuePair<string, AIModelTechnologyState>>(),
+                        catalog,
+                        isComplete: false),
+                    catalog,
+                    Graphics);
+            }
+            catch (ArgumentException)
+            {
+                incompleteRejected = true;
+            }
+            context.Assert(
+                incompleteRejected,
+                "AIModelTechnologySnapshot: incomplete state cannot be captured as a released snapshot");
         }
 
         private static void Transitions(TestRunner.TestContext context)

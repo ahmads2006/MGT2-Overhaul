@@ -1195,6 +1195,16 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                     return false;
                 }
 
+                if (!TryCreateReleaseTechnologySnapshot_NoLock(
+                        project,
+                        model,
+                        out AIModelTechnologySnapshot technologySnapshot,
+                        out error))
+                {
+                    status = AIModelEvaluationStatus.ReleaseConflict;
+                    return false;
+                }
+
                 try
                 {
                     AIModelProjectTransitionResult transition =
@@ -1209,7 +1219,8 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                         nextVersion,
                         transition.Project,
                         evaluation,
-                        _dateProvider());
+                        _dateProvider(),
+                        technologySnapshot);
                     AIModel updatedModel = model.WithReleasedVersion(candidate);
 
                     _projects[project.ProjectId] = transition.Project;
@@ -1228,6 +1239,44 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                     return false;
                 }
             }
+        }
+
+        private bool TryCreateReleaseTechnologySnapshot_NoLock(
+            AIModelTrainingProject project,
+            AIModel model,
+            out AIModelTechnologySnapshot snapshot,
+            out string error)
+        {
+            snapshot = null;
+            error = null;
+            if (_technologyProjects.TryGetValue(
+                    project.ProjectId,
+                    out AIModelProjectTechnologyState technologyState))
+            {
+                return technologyState.TryCreateReleaseSnapshot(
+                    project,
+                    model,
+                    out snapshot,
+                    out error);
+            }
+
+            if (project.Kind == AIModelTrainingProjectKind.InitialDevelopment)
+            {
+                snapshot = AIModelTechnologySnapshot.Empty;
+                return true;
+            }
+
+            AIModelVersion sourceVersion = model.Versions.FirstOrDefault(item =>
+                item.VersionNumber == project.SourceVersionNumber &&
+                string.Equals(item.ModelId, model.ModelId, StringComparison.Ordinal));
+            if (sourceVersion == null || sourceVersion.TechnologySnapshot == null)
+            {
+                error = "The source version's technology snapshot is unavailable.";
+                return false;
+            }
+
+            snapshot = sourceVersion.TechnologySnapshot;
+            return true;
         }
 
         internal bool IsOwnedActiveProject(
