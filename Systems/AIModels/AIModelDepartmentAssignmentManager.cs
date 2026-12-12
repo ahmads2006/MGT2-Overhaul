@@ -466,100 +466,118 @@ namespace MGT2_OverhaulMod.Systems.AIModels
         {
             lock (_models.SyncRoot)
             {
-                var staged = new Dictionary<string, AIModelTaskAssignment>(
-                    _tasks,
-                    StringComparer.Ordinal);
-                var desired = new Dictionary<string, KeyValuePair<int, AIModelTaskIdentity>>(
-                    StringComparer.Ordinal);
-                foreach (KeyValuePair<int, string> assignment in assignments
-                    .OrderBy(item => item.Key))
-                {
-                    if (!_models.TryCreateModelTrainingTaskIdentity_NoLock(
-                            assignment.Value,
-                            out AIModelTaskIdentity identity,
-                            out _))
-                        continue;
-                    if (!desired.ContainsKey(identity.TaskId))
-                        desired.Add(
-                            identity.TaskId,
-                            new KeyValuePair<int, AIModelTaskIdentity>(
-                                assignment.Key,
-                                identity));
-                }
-
-                foreach (AIModelTaskAssignment active in staged.Values
-                    .Where(task =>
-                        task.State == AIModelTaskLifecycleState.Active &&
-                        task.Identity.Type == AIModelTaskType.ModelTraining)
-                    .ToArray())
-                {
-                    if (!desired.TryGetValue(
-                            active.Identity.TaskId,
-                            out KeyValuePair<int, AIModelTaskIdentity> target) ||
-                        target.Key != active.DepartmentId.Value)
-                    {
-                        staged[active.Identity.TaskId] = active.Transition(
-                            AIModelTaskLifecycleState.Paused,
-                            AIModelTaskLifecycleReason.ExplicitlyPaused,
-                            null);
-                    }
-                }
-
-                foreach (KeyValuePair<string, KeyValuePair<int, AIModelTaskIdentity>> item in desired
-                    .OrderBy(item => item.Value.Key))
-                {
-                    int departmentId = item.Value.Key;
-                    AIModelTaskIdentity identity = item.Value.Value;
-                    if (!staged.TryGetValue(identity.TaskId, out AIModelTaskAssignment task))
-                    {
-                        staged.Add(identity.TaskId, new AIModelTaskAssignment(
-                            identity,
-                            AIModelTaskLifecycleState.Active,
-                            AIModelTaskLifecycleReason.None,
-                            departmentId,
-                            1));
-                    }
-                    else if (!task.Identity.HasSameTarget(identity) ||
-                        task.State == AIModelTaskLifecycleState.Completed ||
-                        task.State == AIModelTaskLifecycleState.Invalidated)
-                    {
-                        continue;
-                    }
-                    else if (task.State != AIModelTaskLifecycleState.Active ||
-                        task.DepartmentId != departmentId)
-                    {
-                        staged[identity.TaskId] = task.Transition(
-                            AIModelTaskLifecycleState.Active,
-                            AIModelTaskLifecycleReason.None,
-                            departmentId);
-                    }
-                    else
-                    {
-                        staged[identity.TaskId] = task;
-                    }
-                }
-
-                foreach (AIModelTaskAssignment task in staged.Values.ToArray())
-                {
-                    if ((task.State != AIModelTaskLifecycleState.Active &&
-                         task.State != AIModelTaskLifecycleState.Paused) ||
-                        task.Identity.Type != AIModelTaskType.ModelTraining)
-                        continue;
-                    if (_models.TryGetProjectState_NoLock(
-                            task.Identity.ProjectId,
-                            out AIModelTrainingProject project) &&
-                        (project.State == AIModelTrainingProjectState.TrainingCompleted ||
-                         project.State == AIModelTrainingProjectState.EvaluatedPassed ||
-                         project.State == AIModelTrainingProjectState.Released))
-                    {
-                        staged[task.Identity.TaskId] = task.Transition(
-                            AIModelTaskLifecycleState.Completed,
-                            AIModelTaskLifecycleReason.TargetCompleted,
-                            null);
-                    }
-                }
-                _tasks = staged;
+                _tasks = PrepareAssignments_NoLock(assignments, null);
             }
+        }
+
+        internal Dictionary<string, AIModelTaskAssignment> PrepareAssignments(
+            IDictionary<int, string> assignments,
+            IDictionary<string, AIModelTrainingProject> candidateProjects)
+        {
+            lock (_models.SyncRoot)
+                return PrepareAssignments_NoLock(assignments, candidateProjects);
+        }
+
+        private Dictionary<string, AIModelTaskAssignment> PrepareAssignments_NoLock(
+            IDictionary<int, string> assignments,
+            IDictionary<string, AIModelTrainingProject> candidateProjects)
+        {
+            var staged = new Dictionary<string, AIModelTaskAssignment>(
+                _tasks,
+                StringComparer.Ordinal);
+            var desired = new Dictionary<string, KeyValuePair<int, AIModelTaskIdentity>>(
+                StringComparer.Ordinal);
+            foreach (KeyValuePair<int, string> assignment in assignments
+                .OrderBy(item => item.Key))
+            {
+                if (!_models.TryCreateModelTrainingTaskIdentity_NoLock(
+                        assignment.Value,
+                        candidateProjects,
+                        out AIModelTaskIdentity identity,
+                        out _))
+                    continue;
+                if (!desired.ContainsKey(identity.TaskId))
+                    desired.Add(
+                        identity.TaskId,
+                        new KeyValuePair<int, AIModelTaskIdentity>(
+                            assignment.Key,
+                            identity));
+            }
+
+            foreach (AIModelTaskAssignment active in staged.Values
+                .Where(task =>
+                    task.State == AIModelTaskLifecycleState.Active &&
+                    task.Identity.Type == AIModelTaskType.ModelTraining)
+                .ToArray())
+            {
+                if (!desired.TryGetValue(
+                        active.Identity.TaskId,
+                        out KeyValuePair<int, AIModelTaskIdentity> target) ||
+                    target.Key != active.DepartmentId.Value)
+                {
+                    staged[active.Identity.TaskId] = active.Transition(
+                        AIModelTaskLifecycleState.Paused,
+                        AIModelTaskLifecycleReason.ExplicitlyPaused,
+                        null);
+                }
+            }
+
+            foreach (KeyValuePair<string, KeyValuePair<int, AIModelTaskIdentity>> item in desired
+                .OrderBy(item => item.Value.Key))
+            {
+                int departmentId = item.Value.Key;
+                AIModelTaskIdentity identity = item.Value.Value;
+                if (!staged.TryGetValue(identity.TaskId, out AIModelTaskAssignment task))
+                {
+                    staged.Add(identity.TaskId, new AIModelTaskAssignment(
+                        identity,
+                        AIModelTaskLifecycleState.Active,
+                        AIModelTaskLifecycleReason.None,
+                        departmentId,
+                        1));
+                }
+                else if (!task.Identity.HasSameTarget(identity) ||
+                    task.State == AIModelTaskLifecycleState.Completed ||
+                    task.State == AIModelTaskLifecycleState.Invalidated)
+                {
+                    continue;
+                }
+                else if (task.State != AIModelTaskLifecycleState.Active ||
+                    task.DepartmentId != departmentId)
+                {
+                    staged[identity.TaskId] = task.Transition(
+                        AIModelTaskLifecycleState.Active,
+                        AIModelTaskLifecycleReason.None,
+                        departmentId);
+                }
+                else
+                {
+                    staged[identity.TaskId] = task;
+                }
+            }
+
+            foreach (AIModelTaskAssignment task in staged.Values.ToArray())
+            {
+                if ((task.State != AIModelTaskLifecycleState.Active &&
+                     task.State != AIModelTaskLifecycleState.Paused) ||
+                    task.Identity.Type != AIModelTaskType.ModelTraining)
+                    continue;
+                if (_models.TryGetProjectState_NoLock(
+                        task.Identity.ProjectId,
+                        candidateProjects,
+                        out AIModelTrainingProject project) &&
+                    (project.State == AIModelTrainingProjectState.TrainingCompleted ||
+                     project.State == AIModelTrainingProjectState.EvaluatedPassed ||
+                     project.State == AIModelTrainingProjectState.Released))
+                {
+                    staged[task.Identity.TaskId] = task.Transition(
+                        AIModelTaskLifecycleState.Completed,
+                        AIModelTaskLifecycleReason.TargetCompleted,
+                        null);
+                }
+            }
+
+            return staged;
         }
 
         internal void RestoreLegacyAssignments(IDictionary<int, string> assignments)

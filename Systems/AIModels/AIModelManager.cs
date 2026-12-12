@@ -1388,8 +1388,23 @@ namespace MGT2_OverhaulMod.Systems.AIModels
             out AIModelTaskIdentity identity,
             out string error)
         {
+            return TryCreateModelTrainingTaskIdentity_NoLock(
+                projectId,
+                null,
+                out identity,
+                out error);
+        }
+
+        internal bool TryCreateModelTrainingTaskIdentity_NoLock(
+            string projectId,
+            IDictionary<string, AIModelTrainingProject> candidateProjects,
+            out AIModelTaskIdentity identity,
+            out string error)
+        {
             identity = null;
-            if (!_projects.TryGetValue(projectId ?? string.Empty, out AIModelTrainingProject project))
+            IDictionary<string, AIModelTrainingProject> projects =
+                candidateProjects ?? _projects;
+            if (!projects.TryGetValue(projectId ?? string.Empty, out AIModelTrainingProject project))
             {
                 error = $"Training project '{projectId}' does not exist.";
                 return false;
@@ -1429,7 +1444,17 @@ namespace MGT2_OverhaulMod.Systems.AIModels
             string projectId,
             out AIModelTrainingProject project)
         {
-            return _projects.TryGetValue(projectId ?? string.Empty, out project);
+            return TryGetProjectState_NoLock(projectId, null, out project);
+        }
+
+        internal bool TryGetProjectState_NoLock(
+            string projectId,
+            IDictionary<string, AIModelTrainingProject> candidateProjects,
+            out AIModelTrainingProject project)
+        {
+            IDictionary<string, AIModelTrainingProject> projects =
+                candidateProjects ?? _projects;
+            return projects.TryGetValue(projectId ?? string.Empty, out project);
         }
 
         private bool TryCreateTechnologyTaskIdentity_NoLock(
@@ -3783,13 +3808,26 @@ namespace MGT2_OverhaulMod.Systems.AIModels
 
         private void AdvanceConsumptionLedgerRevision_NoLock()
         {
+            GetNextConsumptionLedgerState_NoLock(
+                out Guid evidenceAuthorityEpoch,
+                out long consumptionLedgerRevision);
+            _evidenceAuthorityEpoch = evidenceAuthorityEpoch;
+            _consumptionLedgerRevision = consumptionLedgerRevision;
+        }
+
+        private void GetNextConsumptionLedgerState_NoLock(
+            out Guid evidenceAuthorityEpoch,
+            out long consumptionLedgerRevision)
+        {
             if (_consumptionLedgerRevision == long.MaxValue)
             {
-                _evidenceAuthorityEpoch = Guid.NewGuid();
-                _consumptionLedgerRevision = 0;
+                evidenceAuthorityEpoch = Guid.NewGuid();
+                consumptionLedgerRevision = 0;
                 return;
             }
-            _consumptionLedgerRevision++;
+
+            evidenceAuthorityEpoch = _evidenceAuthorityEpoch;
+            consumptionLedgerRevision = _consumptionLedgerRevision + 1;
         }
 
         public AIModelTrainingWeekIdentity? LastProcessedTrainingWeek
@@ -4034,6 +4072,8 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                             updatedProject.State));
                     }
 
+                    Dictionary<string, AIModelTaskAssignment> stagedTasks =
+                        _assignments.PrepareAssignments(stagedAssignments, stagedProjects);
                     if (!TryResolveContext(
                             out PlayerCompanyContextResult commitContext,
                             out string commitContextError) ||
@@ -4047,12 +4087,10 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                             weekIdentity);
                     }
 
-                    _projects = stagedProjects;
-                    _trainingContributionConsumption = stagedConsumption;
-                    _assignments.PublishAssignments(stagedAssignments);
-                    _lastProcessedTrainingWeek = weekIdentity;
-                    AdvanceConsumptionLedgerRevision_NoLock();
-                    return new AIModelTrainingWeekResult(
+                    GetNextConsumptionLedgerState_NoLock(
+                        out Guid stagedEvidenceAuthorityEpoch,
+                        out long stagedConsumptionLedgerRevision);
+                    var processedResult = new AIModelTrainingWeekResult(
                         AIModelTrainingWeekStatus.Processed,
                         weekIdentity,
                         availableCompute,
@@ -4060,6 +4098,14 @@ namespace MGT2_OverhaulMod.Systems.AIModels
                         totalWorkProcessed,
                         projectResults,
                         null);
+
+                    _projects = stagedProjects;
+                    _trainingContributionConsumption = stagedConsumption;
+                    _assignments.PublishTasks_NoLock(stagedTasks);
+                    _lastProcessedTrainingWeek = weekIdentity;
+                    _evidenceAuthorityEpoch = stagedEvidenceAuthorityEpoch;
+                    _consumptionLedgerRevision = stagedConsumptionLedgerRevision;
+                    return processedResult;
                 }
                 catch (Exception ex)
                 {

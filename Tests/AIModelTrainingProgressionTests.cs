@@ -18,6 +18,7 @@ namespace MGT2_OverhaulMod.Tests
             RunCapacityAndAllocation(context);
             RunProgressAndConsumption(context);
             RunAtomicFailureAndContext(context);
+            RunWeeklyPublicationOverflowIsAtomic(context);
             RunContributionOwnership(context);
             RunEvidenceReceiptsAndAllocationContracts(context);
             RunManagerOwnedWorkBudget(context);
@@ -246,6 +247,129 @@ namespace MGT2_OverhaulMod.Tests
                     stagedRetry.WorkProcessed == 1m &&
                     staging.Models.GetConsumedContributionWork(stagedContribution.ContributionId) == 1m,
                 "AIModelTrainingProgression: staged transaction retries cleanly after correcting invalid state");
+        }
+
+        private static void RunWeeklyPublicationOverflowIsAtomic(
+            TestRunner.TestContext context)
+        {
+            Fixture fixture = CreateFixture();
+            AIModelTrainingContribution contribution = AddContribution(
+                fixture,
+                361,
+                80m);
+            AIModelTaskAssignment activeTask =
+                fixture.Models.Assignments.GetActiveTask_NoLock(101);
+            var maxRevisionTask = new AIModelTaskAssignment(
+                activeTask.Identity,
+                activeTask.State,
+                activeTask.Reason,
+                activeTask.DepartmentId,
+                long.MaxValue);
+            fixture.Models.Assignments.RestoreTasks(
+                fixture.Models.Assignments.CaptureTasks()
+                    .Select(task => task.Identity.TaskId == activeTask.Identity.TaskId
+                        ? maxRevisionTask
+                        : task)
+                    .ToArray());
+
+            fixture.Models.TryGetOwnedProject(
+                "project-training",
+                out AIModelTrainingProject beforeProject,
+                out _);
+            fixture.Models.Assignments.TryGetTask(
+                activeTask.Identity.TaskId,
+                out AIModelTaskAssignment beforeTask);
+            Dictionary<int, string> beforeAssignments =
+                fixture.Models.Assignments.CaptureAssignments();
+            decimal beforeConsumption = fixture.Models.GetConsumedContributionWork(
+                contribution.ContributionId);
+            AIModelTrainingWeekIdentity? beforeWeek =
+                fixture.Models.LastProcessedTrainingWeek;
+
+            AIModelTrainingWeekResult failed = Tick(fixture, 1);
+
+            fixture.Models.TryGetOwnedProject(
+                "project-training",
+                out AIModelTrainingProject afterFailureProject,
+                out _);
+            fixture.Models.Assignments.TryGetTask(
+                activeTask.Identity.TaskId,
+                out AIModelTaskAssignment afterFailureTask);
+            Dictionary<int, string> afterFailureAssignments =
+                fixture.Models.Assignments.CaptureAssignments();
+            context.Assert(failed.Status == AIModelTrainingWeekStatus.Failed &&
+                    afterFailureProject.TrainingWorkCompleted ==
+                        beforeProject.TrainingWorkCompleted &&
+                    afterFailureProject.CompletedTrainingWeeks ==
+                        beforeProject.CompletedTrainingWeeks &&
+                    afterFailureProject.State == beforeProject.State &&
+                    fixture.Models.GetConsumedContributionWork(
+                        contribution.ContributionId) == beforeConsumption &&
+                    afterFailureTask.State == beforeTask.State &&
+                    afterFailureTask.Revision == beforeTask.Revision &&
+                    afterFailureTask.DepartmentId == beforeTask.DepartmentId &&
+                    beforeAssignments.Count == 1 &&
+                    afterFailureAssignments.Count == beforeAssignments.Count &&
+                    afterFailureAssignments.TryGetValue(101, out string afterFailureProjectId) &&
+                    beforeAssignments.TryGetValue(101, out string beforeProjectId) &&
+                    afterFailureProjectId == beforeProjectId &&
+                    fixture.Models.LastProcessedTrainingWeek == beforeWeek &&
+                    afterFailureTask.Revision == long.MaxValue,
+                "AIModelTrainingProgression: task revision overflow publishes no weekly state");
+
+            var correctedTask = new AIModelTaskAssignment(
+                beforeTask.Identity,
+                AIModelTaskLifecycleState.Active,
+                AIModelTaskLifecycleReason.None,
+                beforeTask.DepartmentId,
+                1);
+            fixture.Models.Assignments.RestoreTasks(
+                fixture.Models.Assignments.CaptureTasks()
+                    .Select(task => task.Identity.TaskId == correctedTask.Identity.TaskId
+                        ? correctedTask
+                        : task)
+                    .ToArray());
+
+            AIModelTrainingWeekResult retry = Tick(fixture, 1);
+            AIModelTrainingWeekIdentity expectedWeek = new AIModelTrainingWeekIdentity(
+                CampaignId.ToString("D"),
+                "421",
+                new AIModelGameDate(3, 5, 1));
+            fixture.Models.TryGetOwnedProject(
+                "project-training",
+                out AIModelTrainingProject completedProject,
+                out _);
+            fixture.Models.Assignments.TryGetTask(
+                correctedTask.Identity.TaskId,
+                out AIModelTaskAssignment completedTask);
+            AIModelTrainingWeekResult duplicate = Tick(fixture, 1);
+            fixture.Models.TryGetOwnedProject(
+                "project-training",
+                out AIModelTrainingProject afterDuplicateProject,
+                out _);
+
+            context.Assert(retry.Status == AIModelTrainingWeekStatus.Processed &&
+                    retry.WorkProcessed == 1m &&
+                    completedProject.TrainingWorkCompleted == 1m &&
+                    completedProject.State == AIModelTrainingProjectState.TrainingCompleted &&
+                    fixture.Models.GetConsumedContributionWork(
+                        contribution.ContributionId) == 1m &&
+                    completedTask.State == AIModelTaskLifecycleState.Completed &&
+                    completedTask.Revision == 3 &&
+                    !completedTask.DepartmentId.HasValue &&
+                    fixture.Models.Assignments.CaptureAssignments().Count == 0 &&
+                    fixture.Models.LastProcessedTrainingWeek.HasValue &&
+                    fixture.Models.LastProcessedTrainingWeek.Value == expectedWeek &&
+                    duplicate.Status == AIModelTrainingWeekStatus.AlreadyProcessed &&
+                    afterDuplicateProject.TrainingWorkCompleted ==
+                        completedProject.TrainingWorkCompleted &&
+                    afterDuplicateProject.CompletedTrainingWeeks ==
+                        completedProject.CompletedTrainingWeeks &&
+                    afterDuplicateProject.State == completedProject.State &&
+                    fixture.Models.GetConsumedContributionWork(
+                        contribution.ContributionId) == 1m &&
+                    fixture.Models.LastProcessedTrainingWeek.Value == expectedWeek,
+                "AIModelTrainingProgression: corrected task retries the same week once and rejects replay");
         }
 
         private static void RunContributionOwnership(TestRunner.TestContext context)
