@@ -1,0 +1,66 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>MGT2_OverhaulMod_Tests</AssemblyName>
+    <RootNamespace>MGT2_OverhaulMod.Tests</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <NuGetAudit>false</NuGetAudit>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GameDir>F:\SteamLibrary\steamapps\common\Mad Games Tycoon 2</GameDir>
+  </PropertyGroup>
+
+  <!-- All source files from the main mod project except the game-dependent patch files -->
+  <ItemGroup>
+    <!-- Local test runner files -->
+    <Compile Include="*.cs" />
+    <!-- Cross-directory files from the Core -->
+    <Compile Include="..\Core\IModSystem.cs" />
+    <Compile Include="..\Core\ModManager.cs" />
+    <Compile Include="..\Core\Events\EventBus.cs" />
+    <Compile Include="..\Core\Events\ModEvents.cs" />
+    <Compile Include="..\Core\Persistence\IModSaveData.cs" />
+    <Compile Include="..\Core\Persistence\ISaveLoadLifecycleParticipant.cs" />
+    <Compile Include="..\Core\Persistence\PersistenceResult.cs" />
+    <Compile Include="..\Core\Persistence\SaveDataEnvelope.cs" />
+    <Compile Include="..\Core\Persistence\SaveIdentity.cs" />
+    <Compile Include="..\Core\Persistence\SaveManager.cs" />
+    <Compile Include="..\Core\Lifecycle\GameLifecycleCoordinator.cs" />
+    <Compile Include="..\Patches\AIResearch\AIResearchUpdateWorkTranspiler.cs" />
+    <Compile Include="..\Systems\Storefront\**\*.cs" />
+    <Compile Include="..\Systems\StockMarket\**\*.cs" />
+    <Compile Include="..\Systems\AIResearch\**\*.cs" />
+    <Compile Include="..\Systems\AIModels\**\*.cs" />
+    <Compile Remove="..\Systems\AIResearch\UI\AIResearchUIService.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- BepInEx for ManualLogSource -->
+    <Reference Include="BepInEx">
+      <HintPath>$(GameDir)\BepInEx\core\BepInEx.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="UnityEngine">
+      <HintPath>$(GameDir)\Mad Games Tycoon 2_Data\Managed\UnityEngine.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(GameDir)\BepInEx\core\0Harmony.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(GameDir)\Mad Games Tycoon 2_Data\Managed\Assembly-CSharp.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(GameDir)\Mad Games Tycoon 2_Data\Managed\UnityEngine.CoreModule.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>..\lib\Newtonsoft.Json.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

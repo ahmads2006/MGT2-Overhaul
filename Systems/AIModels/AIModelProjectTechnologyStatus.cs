@@ -1,0 +1,36 @@
+namespace MGT2_OverhaulMod.Systems.AIModels
+{
+    public enum AIModelProjectTechnologyStatus
+    {
+        Succeeded,
+        InvalidProject,
+        InvalidBaseline,
+        BaselineUnavailable,
+        UnknownTechnology,
+        IncompatibleSpecialization,
+        TechnologyAlreadyAcquired,
+        MaximumLevelReached,
+        TrainingDevelopmentNotAllowed,
+        RequirementsNotSatisfied,
+        InvalidObjective,
+        DuplicateObjective,
+        ObjectiveNotFound,
+        ObjectiveCompleted,
+        ObjectiveBlocked,
+        ObjectiveCancelled,
+        ObjectiveInvalidated,
+        LiveProjectMismatch,
+        InvalidEvidence,
+        EvidenceIdentityMismatch,
+        DuplicateAllocation,
+        EvidenceOverallocated,
+        ProgressionPolicyNotRegistered,
+        UnsupportedPolicyVersion,
+        InsufficientEvidence,
+        InvalidPolicyResult,
+        PolicyEvaluationFailed,
+        DuplicateOperation,
+        StaleExpectedState,
+        InvalidTransition
+    }
+}

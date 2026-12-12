@@ -1,0 +1,35 @@
+# Installed game files and game data
+/Mad Games Tycoon 2/
+
+# .NET build output
+[Bb]in/
+[Oo]bj/
+
+# IDE and machine-local state
+.vscode/
+.vscodecsdt/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Generated binaries and intermediate files
+*.dll
+*.exe
+*.pdb
+*.cache
+*.up2date
+
+# Local logs and temporary files
+*.log
+*.tmp
+*.bak
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Keep the Json.NET binary explicitly referenced by TestRunner.csproj.
+!/lib/
+!/lib/Newtonsoft.Json.dll
